@@ -1,6 +1,6 @@
 {
-  "name": "Hearthquest",
-  "description": "An ADHD-friendly RPG quest organizer with AI Brain Dump micro-steps, Boss Battles, visual focus countdowns, soft chimes, and gentle smart nudges.",
+  "name": "Hearth",
+  "description": "A calm, ADHD-friendly task and focus companion with AI Brain Dump micro-steps, Big Projects breakdown, visual focus countdowns, ambient soundscapes, and gentle nudges.",
   "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

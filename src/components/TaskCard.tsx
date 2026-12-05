@@ -8,40 +8,47 @@ import {
   CalendarClock,
   Check,
   Flame,
+  FolderKanban,
   Pencil,
   Plus,
   Repeat,
-  Shield,
   Timer,
   Trash2,
   X,
 } from 'lucide-react';
-import type { EnergyLevel, Quest, QuestTier, RecurrenceRule, ShrinkErrorState, StuckReason } from '../types';
+import type {
+  EnergyLevel,
+  RecurrenceRule,
+  ShrinkErrorState,
+  StuckReason,
+  Task,
+  TaskCategory,
+} from '../types';
 import { StuckRescuePopover } from './StuckRescuePopover';
 
-interface QuestCardProps {
-  quest: Quest;
-  dailyQuests: Quest[];
+interface TaskCardProps {
+  task: Task;
+  dailyTasks: Task[];
   dailyCap: number;
   shrinkingStepId: string | null;
   shrinkError: ShrinkErrorState | null;
-  onToggleStep: (questId: string, stepId: string) => void;
-  onShrinkStep: (questId: string, stepId: string) => void;
-  onStuckRescue: (questId: string, stepId: string, reason: StuckReason) => void;
-  onQuickSprint: (questId: string, stepId: string, minutes: number, modeLabel?: string) => void;
-  onAddStep: (questId: string, label: string, minutes: number) => void;
-  onUpdateQuest: (
-    questId: string,
-    patch: Partial<Pick<Quest, 'title' | 'notes' | 'dueLabel' | 'recurrence' | 'energyLevel'>>
+  onToggleStep: (taskId: string, stepId: string) => void;
+  onShrinkStep: (taskId: string, stepId: string) => void;
+  onStuckRescue: (taskId: string, stepId: string, reason: StuckReason) => void;
+  onQuickSprint: (taskId: string, stepId: string, minutes: number, modeLabel?: string) => void;
+  onAddStep: (taskId: string, label: string, minutes: number) => void;
+  onUpdateTask: (
+    taskId: string,
+    patch: Partial<Pick<Task, 'title' | 'notes' | 'dueLabel' | 'recurrence' | 'energyLevel'>>
   ) => void;
-  onUpdateStep: (questId: string, stepId: string, label: string, minutes: number) => void;
-  onDeleteStep: (questId: string, stepId: string) => void;
-  onMoveStepToTop: (questId: string, stepId: string) => void;
-  onStartFocus: (questId: string, stepId?: string) => void;
-  onChangeTier: (questId: string, newTier: QuestTier) => void;
+  onUpdateStep: (taskId: string, stepId: string, label: string, minutes: number) => void;
+  onDeleteStep: (taskId: string, stepId: string) => void;
+  onMoveStepToTop: (taskId: string, stepId: string) => void;
+  onStartFocus: (taskId: string, stepId?: string) => void;
+  onChangeCategory: (taskId: string, newCategory: TaskCategory) => void;
   onSwapIntoDaily: (promoteId: string, demoteDailyId: string) => void;
-  onDeleteQuest: (questId: string) => void;
-  onReopenQuest?: (questId: string) => void;
+  onDeleteTask: (taskId: string) => void;
+  onReopenTask?: (taskId: string) => void;
 }
 
 const RECURRENCE_LABELS: Record<RecurrenceRule, string> = {
@@ -57,9 +64,9 @@ const ENERGY_LABELS: Record<EnergyLevel, string> = {
   high: 'High Focus',
 };
 
-export function QuestCard({
-  quest,
-  dailyQuests,
+export function TaskCard({
+  task,
+  dailyTasks,
   dailyCap,
   shrinkingStepId,
   shrinkError,
@@ -68,89 +75,87 @@ export function QuestCard({
   onStuckRescue,
   onQuickSprint,
   onAddStep,
-  onUpdateQuest,
+  onUpdateTask,
   onUpdateStep,
   onDeleteStep,
   onMoveStepToTop,
   onStartFocus,
-  onChangeTier,
+  onChangeCategory,
   onSwapIntoDaily,
-  onDeleteQuest,
-  onReopenQuest,
-}: QuestCardProps) {
+  onDeleteTask,
+  onReopenTask,
+}: TaskCardProps) {
   const [addingStep, setAddingStep] = useState(false);
   const [newStepLabel, setNewStepLabel] = useState('');
   const [newStepMins, setNewStepMins] = useState(5);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [showSwapPicker, setShowSwapPicker] = useState(false);
 
-  // Quest inline edit state
-  const [editingQuest, setEditingQuest] = useState(false);
-  const [editTitle, setEditTitle] = useState(quest.title);
-  const [editNotes, setEditNotes] = useState(quest.notes);
-  const [editDueLabel, setEditDueLabel] = useState(quest.dueLabel ?? '');
-  const [editRecurrence, setEditRecurrence] = useState<RecurrenceRule>(quest.recurrence ?? 'none');
-  const [editEnergy, setEditEnergy] = useState<EnergyLevel>(quest.energyLevel ?? 'steady');
+  const [editingTask, setEditingTask] = useState(false);
+  const [editTitle, setEditTitle] = useState(task.title);
+  const [editNotes, setEditNotes] = useState(task.notes);
+  const [editDueLabel, setEditDueLabel] = useState(task.dueLabel ?? '');
+  const [editRecurrence, setEditRecurrence] = useState<RecurrenceRule>(task.recurrence ?? 'none');
+  const [editEnergy, setEditEnergy] = useState<EnergyLevel>(task.energyLevel ?? 'steady');
 
-  // Micro-step inline edit state
   const [editingStepId, setEditingStepId] = useState<string | null>(null);
   const [editStepLabel, setEditStepLabel] = useState('');
   const [editStepMins, setEditStepMins] = useState(5);
 
-  const completedSteps = quest.microSteps.filter((s) => s.done).length;
-  const totalSteps = quest.microSteps.length;
-  const nextStep = quest.microSteps.find((s) => !s.done);
-  const isCompleted = quest.status === 'completed';
-  const dailyFull = dailyQuests.length >= dailyCap;
+  const completedSteps = task.microSteps.filter((s) => s.done).length;
+  const totalSteps = task.microSteps.length;
+  const nextStep = task.microSteps.find((s) => !s.done);
+  const isCompleted = task.status === 'completed';
+  const dailyFull = dailyTasks.length >= dailyCap;
 
-  const tierLabel =
-    quest.tier === 'daily'
+  const categoryLabel =
+    task.category === 'daily'
       ? 'Daily Priority'
-      : quest.tier === 'boss'
-      ? 'Boss Battle'
-      : 'Side Quest';
+      : task.category === 'project'
+      ? 'Big Project'
+      : 'Later';
 
   const cardShrinkError =
-    shrinkError && shrinkError.questId === quest.id ? shrinkError.message : null;
+    shrinkError && shrinkError.taskId === task.id ? shrinkError.message : null;
 
   const handleSubmitStep = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = newStepLabel.trim();
     if (!cleaned) return;
-    onAddStep(quest.id, cleaned, newStepMins);
+    onAddStep(task.id, cleaned, newStepMins);
     setNewStepLabel('');
     setNewStepMins(5);
     setAddingStep(false);
   };
 
-  const handleSaveQuestEdit = (e: React.FormEvent) => {
+  const handleSaveTaskEdit = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = editTitle.trim();
     if (!cleaned) return;
-    onUpdateQuest(quest.id, {
+    onUpdateTask(task.id, {
       title: cleaned,
       notes: editNotes.trim(),
       dueLabel: editDueLabel.trim() || undefined,
       recurrence: editRecurrence,
       energyLevel: editEnergy,
     });
-    setEditingQuest(false);
+    setEditingTask(false);
   };
 
-  const startEditingQuest = () => {
-    setEditTitle(quest.title);
-    setEditNotes(quest.notes);
-    setEditDueLabel(quest.dueLabel ?? '');
-    setEditRecurrence(quest.recurrence ?? 'none');
-    setEditEnergy(quest.energyLevel ?? 'steady');
-    setEditingQuest(true);
+  const startEditingTask = () => {
+    setEditTitle(task.title);
+    setEditNotes(task.notes);
+    setEditDueLabel(task.dueLabel ?? '');
+    setEditRecurrence(task.recurrence ?? 'none');
+    setEditEnergy(task.energyLevel ?? 'steady');
+    setEditingTask(true);
   };
 
   const handleSaveStepEdit = (e: React.FormEvent, stepId: string) => {
     e.preventDefault();
     const cleaned = editStepLabel.trim();
     if (!cleaned) return;
-    onUpdateStep(quest.id, stepId, cleaned, editStepMins);
+    onUpdateStep(task.id, stepId, cleaned, editStepMins);
     setEditingStepId(null);
   };
 
@@ -160,16 +165,16 @@ export function QuestCard({
         isCompleted ? 'opacity-80' : ''
       }`}
     >
-      {/* Header row or Inline Quest Editor */}
-      {editingQuest ? (
-        <form onSubmit={handleSaveQuestEdit} className="space-y-3 pb-2">
+      {/* Header row or Inline Task Editor */}
+      {editingTask ? (
+        <form onSubmit={handleSaveTaskEdit} className="space-y-3 pb-2">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-sage">Editing Quest</span>
+            <span className="text-xs font-semibold text-sage">Editing Task</span>
             <button
               type="button"
-              onClick={() => setEditingQuest(false)}
+              onClick={() => setEditingTask(false)}
               className="p-1 text-umber hover:text-ink rounded"
-              aria-label="Cancel editing quest"
+              aria-label="Cancel editing task"
             >
               <X className="w-4 h-4" />
             </button>
@@ -179,7 +184,7 @@ export function QuestCard({
             value={editTitle}
             onChange={(e) => setEditTitle(e.target.value)}
             required
-            placeholder="Quest title"
+            placeholder="Task title"
             className="w-full px-3 py-2 text-sm font-semibold bg-cream border border-stone-border rounded-lg text-ink"
           />
           <input
@@ -214,7 +219,7 @@ export function QuestCard({
               aria-label="Recurrence"
               className="px-3 py-2 text-xs bg-cream border border-stone-border rounded-lg text-ink"
             >
-              <option value="none">One-time quest</option>
+              <option value="none">One-time task</option>
               <option value="daily">Repeats daily</option>
               <option value="weekdays">Repeats weekdays</option>
               <option value="weekly">Repeats weekly</option>
@@ -223,7 +228,7 @@ export function QuestCard({
           <div className="flex items-center justify-end gap-2">
             <button
               type="button"
-              onClick={() => setEditingQuest(false)}
+              onClick={() => setEditingTask(false)}
               className="px-3 py-1.5 rounded-lg text-xs font-medium text-umber hover:text-ink"
             >
               Cancel
@@ -242,46 +247,44 @@ export function QuestCard({
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-umber tabular-nums">
               <span
                 className={
-                  quest.tier === 'boss'
+                  task.category === 'project'
                     ? 'text-clay font-semibold'
-                    : quest.tier === 'daily'
+                    : task.category === 'daily'
                     ? 'text-sage font-semibold'
                     : 'font-medium'
                 }
               >
-                {tierLabel}
+                {categoryLabel}
               </span>
               <span aria-hidden="true">·</span>
-              <span className="font-mono text-ochre font-medium">+{quest.xpReward} XP</span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono">{quest.estimatedMinutes} min</span>
+              <span className="font-mono">{task.estimatedMinutes} min</span>
               <span aria-hidden="true">·</span>
               <span className="font-mono">
                 {completedSteps}/{totalSteps} steps
               </span>
 
-              {quest.energyLevel && (
+              {task.energyLevel && (
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-linen text-[11px] font-medium text-umber">
-                  {quest.energyLevel === 'low' ? (
+                  {task.energyLevel === 'low' ? (
                     <BatteryLow className="w-3 h-3 text-sage" />
-                  ) : quest.energyLevel === 'high' ? (
+                  ) : task.energyLevel === 'high' ? (
                     <Flame className="w-3 h-3 text-clay" />
                   ) : null}
-                  {ENERGY_LABELS[quest.energyLevel]}
+                  {ENERGY_LABELS[task.energyLevel]}
                 </span>
               )}
 
-              {quest.recurrence && quest.recurrence !== 'none' && (
+              {task.recurrence && task.recurrence !== 'none' && (
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sage-soft text-[11px] font-medium text-sage-dark">
                   <Repeat className="w-3 h-3" />
-                  {RECURRENCE_LABELS[quest.recurrence]}
+                  {RECURRENCE_LABELS[task.recurrence]}
                 </span>
               )}
 
-              {quest.dueLabel && (
+              {task.dueLabel && (
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-ochre-soft text-[11px] font-medium text-ochre">
                   <CalendarClock className="w-3 h-3" />
-                  {quest.dueLabel}
+                  {task.dueLabel}
                 </span>
               )}
             </div>
@@ -291,11 +294,11 @@ export function QuestCard({
                 isCompleted ? 'line-through text-umber' : 'text-ink'
               }`}
             >
-              {quest.title}
+              {task.title}
             </h3>
 
-            {quest.notes && (
-              <p className="text-sm text-umber mt-1 leading-relaxed">{quest.notes}</p>
+            {task.notes && (
+              <p className="text-sm text-umber mt-1 leading-relaxed">{task.notes}</p>
             )}
           </div>
 
@@ -304,7 +307,7 @@ export function QuestCard({
             {!isCompleted && (
               <button
                 type="button"
-                onClick={() => onStartFocus(quest.id, nextStep?.id)}
+                onClick={() => onStartFocus(task.id, nextStep?.id)}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-sage text-white hover:bg-sage-dark transition-colors duration-150 whitespace-nowrap shrink-0"
               >
                 <Timer className="w-3.5 h-3.5" />
@@ -312,34 +315,34 @@ export function QuestCard({
               </button>
             )}
 
-            {isCompleted && onReopenQuest && (
+            {isCompleted && onReopenTask && (
               <button
                 type="button"
-                onClick={() => onReopenQuest(quest.id)}
+                onClick={() => onReopenTask(task.id)}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border border-stone-border text-ink hover:bg-linen transition-colors whitespace-nowrap shrink-0"
               >
                 <span>Reopen</span>
               </button>
             )}
 
-            {!isCompleted && quest.tier === 'side' && !dailyFull && (
+            {!isCompleted && task.category === 'later' && !dailyFull && (
               <button
                 type="button"
-                onClick={() => onChangeTier(quest.id, 'daily')}
+                onClick={() => onChangeCategory(task.id, 'daily')}
                 title="Promote to Today’s Priorities"
                 className="inline-flex items-center gap-1 px-3 py-2 rounded-lg text-xs font-medium border border-stone-border text-ink hover:bg-linen transition-colors whitespace-nowrap shrink-0"
               >
                 <ArrowUp className="w-3.5 h-3.5" />
-                <span>Promote</span>
+                <span>Move to Today</span>
               </button>
             )}
 
-            {!isCompleted && quest.tier === 'side' && dailyFull && (
+            {!isCompleted && task.category === 'later' && dailyFull && (
               <div className="relative">
                 <button
                   type="button"
                   onClick={() => setShowSwapPicker((v) => !v)}
-                  title="Swap this Side Quest into Today’s Priorities"
+                  title="Swap this task into Today’s Priorities"
                   className="inline-flex items-center gap-1 px-3 py-2 rounded-lg text-xs font-medium border border-stone-border text-ink hover:bg-linen transition-colors whitespace-nowrap shrink-0"
                 >
                   <ArrowLeftRight className="w-3.5 h-3.5" />
@@ -350,17 +353,17 @@ export function QuestCard({
                     <p className="px-2 py-1 text-[11px] font-semibold text-umber">
                       Swap with which Today priority?
                     </p>
-                    {dailyQuests.map((dq) => (
+                    {dailyTasks.map((dt) => (
                       <button
-                        key={dq.id}
+                        key={dt.id}
                         type="button"
                         onClick={() => {
-                          onSwapIntoDaily(quest.id, dq.id);
+                          onSwapIntoDaily(task.id, dt.id);
                           setShowSwapPicker(false);
                         }}
                         className="w-full text-left px-2.5 py-2 rounded-lg text-xs text-ink hover:bg-linen truncate transition-colors"
                       >
-                        {dq.title}
+                        {dt.title}
                       </button>
                     ))}
                   </div>
@@ -368,36 +371,36 @@ export function QuestCard({
               </div>
             )}
 
-            {!isCompleted && quest.tier === 'daily' && (
+            {!isCompleted && task.category === 'daily' && (
               <button
                 type="button"
-                onClick={() => onChangeTier(quest.id, 'side')}
-                title="Move to Side Quests to free a Daily slot"
+                onClick={() => onChangeCategory(task.id, 'later')}
+                title="Move to Later to free a Daily slot"
                 className="inline-flex items-center gap-1 px-3 py-2 rounded-lg text-xs font-medium border border-stone-border text-umber hover:text-ink hover:bg-linen transition-colors whitespace-nowrap shrink-0"
               >
                 <ArrowDown className="w-3.5 h-3.5" />
-                <span>Side Quest</span>
+                <span>Later</span>
               </button>
             )}
 
-            {!isCompleted && quest.tier !== 'boss' && (
+            {!isCompleted && task.category !== 'project' && (
               <button
                 type="button"
-                onClick={() => onChangeTier(quest.id, 'boss')}
-                title="Mark as a Boss Battle task"
+                onClick={() => onChangeCategory(task.id, 'project')}
+                title="Move to Big Projects"
                 className="p-2 rounded-lg border border-stone-border text-umber hover:text-clay hover:bg-clay-soft/60 transition-colors shrink-0"
-                aria-label="Convert to Boss Battle"
+                aria-label="Convert to Big Project"
               >
-                <Shield className="w-3.5 h-3.5" />
+                <FolderKanban className="w-3.5 h-3.5" />
               </button>
             )}
 
             {!isCompleted && (
               <button
                 type="button"
-                onClick={startEditingQuest}
-                title="Edit quest details"
-                aria-label={`Edit ${quest.title}`}
+                onClick={startEditingTask}
+                title="Edit task details"
+                aria-label={`Edit ${task.title}`}
                 className="p-2 rounded-lg text-umber hover:text-ink hover:bg-linen transition-colors shrink-0"
               >
                 <Pencil className="w-3.5 h-3.5" />
@@ -408,7 +411,7 @@ export function QuestCard({
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => onDeleteQuest(quest.id)}
+                  onClick={() => onDeleteTask(task.id)}
                   className="px-2.5 py-2 rounded-lg text-xs font-semibold bg-clay text-white hover:bg-clay-dark transition-colors whitespace-nowrap"
                 >
                   Confirm
@@ -425,7 +428,7 @@ export function QuestCard({
               <button
                 type="button"
                 onClick={() => setConfirmDelete(true)}
-                aria-label={`Delete ${quest.title}`}
+                aria-label={`Delete ${task.title}`}
                 className="p-2 rounded-lg text-umber hover:text-clay hover:bg-clay-soft/50 transition-colors shrink-0"
               >
                 <Trash2 className="w-3.5 h-3.5" />
@@ -437,7 +440,7 @@ export function QuestCard({
 
       {/* Micro-Steps Checklist */}
       <div className="mt-4 pt-3 border-t border-stone-border/80 divide-y divide-stone-border/50">
-        {quest.microSteps.map((step, stepIndex) => {
+        {task.microSteps.map((step, stepIndex) => {
           const isBusy = shrinkingStepId === step.id;
           const isNextStep = !isCompleted && nextStep?.id === step.id;
           const isEditingThisStep = editingStepId === step.id;
@@ -494,7 +497,7 @@ export function QuestCard({
             >
               <button
                 type="button"
-                onClick={() => onToggleStep(quest.id, step.id)}
+                onClick={() => onToggleStep(task.id, step.id)}
                 className="flex items-start gap-3 text-left flex-1 min-w-0 focus-visible:outline-2 focus-visible:outline-offset-2 rounded"
               >
                 <span
@@ -529,7 +532,7 @@ export function QuestCard({
                   {stepIndex > 0 && (
                     <button
                       type="button"
-                      onClick={() => onMoveStepToTop(quest.id, step.id)}
+                      onClick={() => onMoveStepToTop(task.id, step.id)}
                       title="Move to top (do this easiest step first)"
                       aria-label="Move step to top"
                       className="p-1.5 rounded-md text-umber/70 hover:text-ink hover:bg-linen transition-colors opacity-80 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100"
@@ -552,10 +555,10 @@ export function QuestCard({
                     <Pencil className="w-3.5 h-3.5" />
                   </button>
 
-                  {quest.microSteps.length > 1 && (
+                  {task.microSteps.length > 1 && (
                     <button
                       type="button"
-                      onClick={() => onDeleteStep(quest.id, step.id)}
+                      onClick={() => onDeleteStep(task.id, step.id)}
                       title="Remove micro-step"
                       aria-label="Remove micro-step"
                       className="p-1.5 rounded-md text-umber/70 hover:text-clay hover:bg-clay-soft/50 transition-colors opacity-80 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100"
@@ -565,7 +568,7 @@ export function QuestCard({
                   )}
 
                   <StuckRescuePopover
-                    questId={quest.id}
+                    taskId={task.id}
                     stepId={step.id}
                     isBusy={isBusy || shrinkingStepId !== null}
                     accent="sage"

@@ -3,18 +3,18 @@ import { HelpCircle, Loader2, Scissors, Sparkles, Timer, Zap } from 'lucide-reac
 import type { StuckReason } from '../types';
 
 interface StuckRescuePopoverProps {
-  questId: string;
+  taskId: string;
   stepId: string;
   isBusy: boolean;
   accent?: 'sage' | 'clay';
   compact?: boolean;
-  onShrinkStep: (questId: string, stepId: string) => void;
-  onStuckRescue: (questId: string, stepId: string, reason: StuckReason) => void;
-  onQuickSprint: (questId: string, stepId: string, minutes: number, modeLabel?: string) => void;
+  onShrinkStep: (taskId: string, stepId: string) => void;
+  onStuckRescue: (taskId: string, stepId: string, reason: StuckReason) => void;
+  onQuickSprint: (taskId: string, stepId: string, minutes: number, modeLabel?: string) => void;
 }
 
 export function StuckRescuePopover({
-  questId,
+  taskId,
   stepId,
   isBusy,
   accent = 'sage',
@@ -48,7 +48,7 @@ export function StuckRescuePopover({
     <div ref={containerRef} className="relative inline-flex items-center gap-1 shrink-0">
       <button
         type="button"
-        onClick={() => onShrinkStep(questId, stepId)}
+        onClick={() => onShrinkStep(taskId, stepId)}
         disabled={isBusy}
         title="Split this step into 3 tinier actions with AI"
         className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-xs font-medium text-umber hover:text-ink hover:bg-linen disabled:opacity-50 transition-colors whitespace-nowrap"
@@ -93,7 +93,7 @@ export function StuckRescuePopover({
             role="menuitem"
             onClick={() => {
               setOpen(false);
-              onShrinkStep(questId, stepId);
+              onShrinkStep(taskId, stepId);
             }}
             className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-linen transition-colors flex items-start gap-2.5"
           >
@@ -109,7 +109,7 @@ export function StuckRescuePopover({
             role="menuitem"
             onClick={() => {
               setOpen(false);
-              onStuckRescue(questId, stepId, 'unclear');
+              onStuckRescue(taskId, stepId, 'unclear');
             }}
             className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-linen transition-colors flex items-start gap-2.5"
           >
@@ -125,7 +125,7 @@ export function StuckRescuePopover({
             role="menuitem"
             onClick={() => {
               setOpen(false);
-              onQuickSprint(questId, stepId, 2, 'Permission to do it badly · 2 min');
+              onQuickSprint(taskId, stepId, 2, 'Permission to do it badly · 2 min');
             }}
             className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-linen transition-colors flex items-start gap-2.5"
           >
@@ -141,14 +141,14 @@ export function StuckRescuePopover({
             role="menuitem"
             onClick={() => {
               setOpen(false);
-              onQuickSprint(questId, stepId, 5, 'Beat-the-Clock Sprint · 5 min');
+              onQuickSprint(taskId, stepId, 5, 'Short 5-Minute Start');
             }}
             className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-linen transition-colors flex items-start gap-2.5"
           >
             <Zap className="w-3.5 h-3.5 text-sage mt-0.5 shrink-0" />
             <div>
-              <span className="block text-xs font-semibold text-ink">Boring / zero dopamine</span>
-              <span className="block text-[11px] text-umber">Start a 5-min Beat-the-Clock sprint</span>
+              <span className="block text-xs font-semibold text-ink">Tedious / hard to engage</span>
+              <span className="block text-[11px] text-umber">Start a bounded 5-minute focus timer</span>
             </div>
           </button>
         </div>

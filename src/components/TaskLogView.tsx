@@ -2,43 +2,43 @@ import { useMemo, useState } from 'react';
 import { Plus, Repeat, Search, Sparkles } from 'lucide-react';
 import type {
   EnergyLevel,
-  Quest,
-  QuestTier,
   RecurrenceRule,
   RoutineTemplate,
   ShrinkErrorState,
   StuckReason,
+  Task,
+  TaskCategory,
 } from '../types';
-import { ROUTINE_TEMPLATES } from '../lib/rpg';
-import { QuestCard } from './QuestCard';
+import { ROUTINE_TEMPLATES } from '../lib/store';
+import { TaskCard } from './TaskCard';
 
-interface QuestLogViewProps {
-  quests: Quest[];
-  dailyQuests: Quest[];
+interface TaskLogViewProps {
+  tasks: Task[];
+  dailyTasks: Task[];
   dailyCap: number;
   shrinkingStepId: string | null;
   shrinkError: ShrinkErrorState | null;
-  onToggleStep: (questId: string, stepId: string) => void;
-  onShrinkStep: (questId: string, stepId: string) => void;
-  onStuckRescue: (questId: string, stepId: string, reason: StuckReason) => void;
-  onQuickSprint: (questId: string, stepId: string, minutes: number, modeLabel?: string) => void;
-  onAddStep: (questId: string, label: string, minutes: number) => void;
-  onUpdateQuest: (
-    questId: string,
-    patch: Partial<Pick<Quest, 'title' | 'notes' | 'dueLabel' | 'recurrence' | 'energyLevel'>>
+  onToggleStep: (taskId: string, stepId: string) => void;
+  onShrinkStep: (taskId: string, stepId: string) => void;
+  onStuckRescue: (taskId: string, stepId: string, reason: StuckReason) => void;
+  onQuickSprint: (taskId: string, stepId: string, minutes: number, modeLabel?: string) => void;
+  onAddStep: (taskId: string, label: string, minutes: number) => void;
+  onUpdateTask: (
+    taskId: string,
+    patch: Partial<Pick<Task, 'title' | 'notes' | 'dueLabel' | 'recurrence' | 'energyLevel'>>
   ) => void;
-  onUpdateStep: (questId: string, stepId: string, label: string, minutes: number) => void;
-  onDeleteStep: (questId: string, stepId: string) => void;
-  onMoveStepToTop: (questId: string, stepId: string) => void;
-  onStartFocus: (questId: string, stepId?: string) => void;
-  onChangeTier: (questId: string, newTier: QuestTier) => void;
+  onUpdateStep: (taskId: string, stepId: string, label: string, minutes: number) => void;
+  onDeleteStep: (taskId: string, stepId: string) => void;
+  onMoveStepToTop: (taskId: string, stepId: string) => void;
+  onStartFocus: (taskId: string, stepId?: string) => void;
+  onChangeCategory: (taskId: string, newCategory: TaskCategory) => void;
   onSwapIntoDaily: (promoteId: string, demoteDailyId: string) => void;
-  onDeleteQuest: (questId: string) => void;
-  onReopenQuest: (questId: string) => void;
-  onCreateQuest: (
+  onDeleteTask: (taskId: string) => void;
+  onReopenTask: (taskId: string) => void;
+  onCreateTask: (
     title: string,
     notes: string,
-    tier: QuestTier,
+    category: TaskCategory,
     steps: string[],
     meta?: { dueLabel?: string; recurrence?: RecurrenceRule; energyLevel?: EnergyLevel }
   ) => void;
@@ -46,12 +46,12 @@ interface QuestLogViewProps {
   onOpenBrainDump: () => void;
 }
 
-type LogFilter = 'all' | 'daily' | 'boss' | 'side' | 'completed';
+type LogFilter = 'all' | 'daily' | 'project' | 'later' | 'completed';
 type EnergyFilter = 'all' | EnergyLevel;
 
-export function QuestLogView({
-  quests,
-  dailyQuests,
+export function TaskLogView({
+  tasks,
+  dailyTasks,
   dailyCap,
   shrinkingStepId,
   shrinkError,
@@ -60,19 +60,19 @@ export function QuestLogView({
   onStuckRescue,
   onQuickSprint,
   onAddStep,
-  onUpdateQuest,
+  onUpdateTask,
   onUpdateStep,
   onDeleteStep,
   onMoveStepToTop,
   onStartFocus,
-  onChangeTier,
+  onChangeCategory,
   onSwapIntoDaily,
-  onDeleteQuest,
-  onReopenQuest,
-  onCreateQuest,
+  onDeleteTask,
+  onReopenTask,
+  onCreateTask,
   onAddRoutineTemplate,
   onOpenBrainDump,
-}: QuestLogViewProps) {
+}: TaskLogViewProps) {
   const [filter, setFilter] = useState<LogFilter>('all');
   const [energyFilter, setEnergyFilter] = useState<EnergyFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -81,32 +81,32 @@ export function QuestLogView({
 
   const [title, setTitle] = useState('');
   const [notes, setNotes] = useState('');
-  const [tier, setTier] = useState<QuestTier>(dailyQuests.length < dailyCap ? 'daily' : 'side');
+  const [category, setCategory] = useState<TaskCategory>(dailyTasks.length < dailyCap ? 'daily' : 'later');
   const [energyLevel, setEnergyLevel] = useState<EnergyLevel>('steady');
   const [recurrence, setRecurrence] = useState<RecurrenceRule>('none');
   const [dueLabel, setDueLabel] = useState('');
   const [stepsText, setStepsText] = useState('');
 
-  const filteredQuests = useMemo(() => {
+  const filteredTasks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return quests.filter((quest) => {
-      if (filter === 'completed' && quest.status !== 'completed') return false;
-      if (filter !== 'completed' && filter !== 'all' && (quest.status !== 'active' || quest.tier !== filter)) {
+    return tasks.filter((task) => {
+      if (filter === 'completed' && task.status !== 'completed') return false;
+      if (filter !== 'completed' && filter !== 'all' && (task.status !== 'active' || task.category !== filter)) {
         return false;
       }
-      if (filter === 'all' && quest.status !== 'active') return false;
+      if (filter === 'all' && task.status !== 'active') return false;
 
-      if (energyFilter !== 'all' && (quest.energyLevel ?? 'steady') !== energyFilter) {
+      if (energyFilter !== 'all' && (task.energyLevel ?? 'steady') !== energyFilter) {
         return false;
       }
 
       if (!q) return true;
-      const inTitle = quest.title.toLowerCase().includes(q);
-      const inNotes = quest.notes.toLowerCase().includes(q);
-      const inSteps = quest.microSteps.some((s) => s.label.toLowerCase().includes(q));
+      const inTitle = task.title.toLowerCase().includes(q);
+      const inNotes = task.notes.toLowerCase().includes(q);
+      const inSteps = task.microSteps.some((s) => s.label.toLowerCase().includes(q));
       return inTitle || inNotes || inSteps;
     });
-  }, [quests, filter, energyFilter, searchQuery]);
+  }, [tasks, filter, energyFilter, searchQuery]);
 
   const handleManualSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -116,11 +116,11 @@ export function QuestLogView({
       .split('\n')
       .map((s) => s.trim())
       .filter(Boolean);
-    onCreateQuest(
+    onCreateTask(
       cleaned,
       notes.trim(),
-      tier,
-      parsedSteps.length > 0 ? parsedSteps : ['Spend 2 minutes starting this quest'],
+      category,
+      parsedSteps.length > 0 ? parsedSteps : ['Spend 2 minutes starting this task'],
       {
         energyLevel,
         recurrence,
@@ -139,8 +139,8 @@ export function QuestLogView({
   const tabs: { id: LogFilter; label: string }[] = [
     { id: 'all', label: 'All Active' },
     { id: 'daily', label: 'Daily' },
-    { id: 'boss', label: 'Bosses' },
-    { id: 'side', label: 'Side Quests' },
+    { id: 'project', label: 'Big Projects' },
+    { id: 'later', label: 'Later' },
     { id: 'completed', label: 'Completed' },
   ];
 
@@ -150,10 +150,10 @@ export function QuestLogView({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-stone-border">
         <div>
           <h1 className="font-display text-3xl font-semibold text-ink tracking-tight">
-            Quest Log
+            All Tasks
           </h1>
           <p className="text-sm text-umber mt-1">
-            Every active side quest, recurring anchor, priority, and completed win in one searchable archive.
+            Every active task, recurring routine, big project, and completed item in one searchable view.
           </p>
         </div>
 
@@ -173,7 +173,7 @@ export function QuestLogView({
             className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg text-xs font-semibold bg-ink text-paper hover:bg-ink/90 transition-colors whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
-            <span>{showManualForm ? 'Close Form' : 'New Quest'}</span>
+            <span>{showManualForm ? 'Close Form' : 'New Task'}</span>
           </button>
         </div>
       </div>
@@ -225,20 +225,20 @@ export function QuestLogView({
         </section>
       )}
 
-      {/* Manual Quest Form */}
+      {/* Manual Task Form */}
       {showManualForm && (
         <form
           onSubmit={handleManualSubmit}
           className="bg-paper border border-stone-border rounded-xl p-5 sm:p-6 space-y-4"
         >
-          <h2 className="font-display text-lg font-semibold text-ink">Add Quest Manually</h2>
+          <h2 className="font-display text-lg font-semibold text-ink">Add Task Manually</h2>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="sm:col-span-2">
-              <label htmlFor="manual-quest-title" className="block text-xs font-medium text-umber mb-1.5">
-                Quest Title
+              <label htmlFor="manual-task-title" className="block text-xs font-medium text-umber mb-1.5">
+                Task Title
               </label>
               <input
-                id="manual-quest-title"
+                id="manual-task-title"
                 type="text"
                 required
                 value={title}
@@ -249,31 +249,31 @@ export function QuestLogView({
             </div>
 
             <div>
-              <label htmlFor="manual-quest-tier" className="block text-xs font-medium text-umber mb-1.5">
-                Quest Tier
+              <label htmlFor="manual-task-category" className="block text-xs font-medium text-umber mb-1.5">
+                Category
               </label>
               <select
-                id="manual-quest-tier"
-                value={tier}
-                onChange={(e) => setTier(e.target.value as QuestTier)}
+                id="manual-task-category"
+                value={category}
+                onChange={(e) => setCategory(e.target.value as TaskCategory)}
                 className="w-full px-3 py-2.5 text-sm bg-cream border border-stone-border rounded-lg text-ink"
               >
-                <option value="side">Side Quest (+60 XP)</option>
+                <option value="later">Later</option>
                 <option value="daily">
-                  Daily Priority (+100 XP){dailyQuests.length >= dailyCap ? ' — Today full' : ''}
+                  Daily Priority{dailyTasks.length >= dailyCap ? ' — Today full' : ''}
                 </option>
-                <option value="boss">Boss Battle (+250 XP)</option>
+                <option value="project">Big Project</option>
               </select>
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
-              <label htmlFor="manual-quest-energy" className="block text-xs font-medium text-umber mb-1.5">
+              <label htmlFor="manual-task-energy" className="block text-xs font-medium text-umber mb-1.5">
                 Energy Needed
               </label>
               <select
-                id="manual-quest-energy"
+                id="manual-task-energy"
                 value={energyLevel}
                 onChange={(e) => setEnergyLevel(e.target.value as EnergyLevel)}
                 className="w-full px-3 py-2.5 text-sm bg-cream border border-stone-border rounded-lg text-ink"
@@ -285,11 +285,11 @@ export function QuestLogView({
             </div>
 
             <div>
-              <label htmlFor="manual-quest-recurrence" className="block text-xs font-medium text-umber mb-1.5">
+              <label htmlFor="manual-task-recurrence" className="block text-xs font-medium text-umber mb-1.5">
                 Recurrence
               </label>
               <select
-                id="manual-quest-recurrence"
+                id="manual-task-recurrence"
                 value={recurrence}
                 onChange={(e) => setRecurrence(e.target.value as RecurrenceRule)}
                 className="w-full px-3 py-2.5 text-sm bg-cream border border-stone-border rounded-lg text-ink"
@@ -302,11 +302,11 @@ export function QuestLogView({
             </div>
 
             <div>
-              <label htmlFor="manual-quest-due" className="block text-xs font-medium text-umber mb-1.5">
+              <label htmlFor="manual-task-due" className="block text-xs font-medium text-umber mb-1.5">
                 Gentle due note (optional)
               </label>
               <input
-                id="manual-quest-due"
+                id="manual-task-due"
                 type="text"
                 value={dueLabel}
                 onChange={(e) => setDueLabel(e.target.value)}
@@ -317,11 +317,11 @@ export function QuestLogView({
           </div>
 
           <div>
-            <label htmlFor="manual-quest-notes" className="block text-xs font-medium text-umber mb-1.5">
+            <label htmlFor="manual-task-notes" className="block text-xs font-medium text-umber mb-1.5">
               Notes (optional)
             </label>
             <input
-              id="manual-quest-notes"
+              id="manual-task-notes"
               type="text"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
@@ -331,11 +331,11 @@ export function QuestLogView({
           </div>
 
           <div>
-            <label htmlFor="manual-quest-steps" className="block text-xs font-medium text-umber mb-1.5">
+            <label htmlFor="manual-task-steps" className="block text-xs font-medium text-umber mb-1.5">
               Micro-steps (one per line)
             </label>
             <textarea
-              id="manual-quest-steps"
+              id="manual-task-steps"
               rows={3}
               value={stepsText}
               onChange={(e) => setStepsText(e.target.value)}
@@ -356,7 +356,7 @@ export function QuestLogView({
               type="submit"
               className="px-4 py-2.5 rounded-lg text-xs font-semibold bg-sage text-white hover:bg-sage-dark transition-colors"
             >
-              Save Quest
+              Save Task
             </button>
           </div>
         </form>
@@ -389,8 +389,8 @@ export function QuestLogView({
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search quests or steps..."
-              aria-label="Search quests"
+              placeholder="Search tasks or steps..."
+              aria-label="Search tasks"
               className="w-full pl-9 pr-3.5 py-2 text-sm bg-paper border border-stone-border rounded-lg text-ink placeholder:text-umber/70"
             />
           </div>
@@ -422,16 +422,16 @@ export function QuestLogView({
       </div>
 
       {/* Results List */}
-      {filteredQuests.length === 0 ? (
+      {filteredTasks.length === 0 ? (
         <div className="bg-paper border border-stone-border rounded-xl p-10 text-center">
           <h2 className="font-display text-xl font-semibold text-ink">
-            No quests match this view
+            No tasks match this view
           </h2>
           <p className="text-sm text-umber mt-1 max-w-md mx-auto">
             {searchQuery || energyFilter !== 'all'
-              ? 'Try clearing your filters, or add a new quest.'
+              ? 'Try clearing your filters, or add a new task.'
               : filter === 'completed'
-              ? 'Completed quests will appear here as a record of everything you finished.'
+              ? 'Completed tasks will appear here as a record of everything you finished.'
               : 'Use AI Brain Dump to quickly break down what is on your mind.'}
           </p>
           <div className="flex items-center justify-center gap-3 mt-5">
@@ -460,11 +460,11 @@ export function QuestLogView({
         </div>
       ) : (
         <div className="space-y-4">
-          {filteredQuests.map((quest) => (
-            <QuestCard
-              key={quest.id}
-              quest={quest}
-              dailyQuests={dailyQuests}
+          {filteredTasks.map((task) => (
+            <TaskCard
+              key={task.id}
+              task={task}
+              dailyTasks={dailyTasks}
               dailyCap={dailyCap}
               shrinkingStepId={shrinkingStepId}
               shrinkError={shrinkError}
@@ -473,15 +473,15 @@ export function QuestLogView({
               onStuckRescue={onStuckRescue}
               onQuickSprint={onQuickSprint}
               onAddStep={onAddStep}
-              onUpdateQuest={onUpdateQuest}
+              onUpdateTask={onUpdateTask}
               onUpdateStep={onUpdateStep}
               onDeleteStep={onDeleteStep}
               onMoveStepToTop={onMoveStepToTop}
               onStartFocus={onStartFocus}
-              onChangeTier={onChangeTier}
+              onChangeCategory={onChangeCategory}
               onSwapIntoDaily={onSwapIntoDaily}
-              onDeleteQuest={onDeleteQuest}
-              onReopenQuest={onReopenQuest}
+              onDeleteTask={onDeleteTask}
+              onReopenTask={onReopenTask}
             />
           ))}
         </div>

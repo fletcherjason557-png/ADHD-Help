@@ -1,7 +1,7 @@
 {
-  "name": "Hearthquest — ADHD RPG Quest & Focus Companion",
-  "short_name": "Hearthquest",
-  "description": "A calm, ADHD-friendly RPG quest organizer with AI Brain Dump, Boss Battles, visual focus timers, ambient soundscapes, and gentle nudges.",
+  "name": "Hearth — ADHD Task & Focus Companion",
+  "short_name": "Hearth",
+  "description": "A calm, ADHD-friendly task and focus companion with AI Brain Dump, Big Projects breakdown, visual focus timers, ambient soundscapes, and gentle nudges.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#F6F2EA",

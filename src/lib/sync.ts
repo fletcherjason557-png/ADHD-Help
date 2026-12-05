@@ -152,11 +152,13 @@ export async function pullSyncState(
     throw new Error(data?.error || 'Could not find a saved vault for that Sync Code.');
   }
   const plain = await decryptPayload(String(data.payload || ''), passphrase.trim());
-  const parsed = JSON.parse(plain) as AppState;
-  if (!parsed?.hero || !Array.isArray(parsed?.quests)) {
+  const parsed = JSON.parse(plain) as Record<string, unknown>;
+  const hasNewShape = Boolean(parsed?.profile && Array.isArray(parsed?.tasks));
+  const hasLegacyShape = Boolean(parsed?.hero && Array.isArray(parsed?.quests));
+  if (!hasNewShape && !hasLegacyShape) {
     throw new Error('Synced data had an unexpected format.');
   }
   const updatedAt = String(data.updatedAt || new Date().toISOString());
   saveSyncMeta({ syncCode: cleaned, lastSyncedAt: updatedAt });
-  return { state: parsed, updatedAt };
+  return { state: parsed as unknown as AppState, updatedAt };
 }
