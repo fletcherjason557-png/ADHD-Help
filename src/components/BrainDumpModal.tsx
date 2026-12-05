@@ -1,0 +1,724 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Check,
+  Loader2,
+  Mic,
+  Plus,
+  RotateCcw,
+  Sparkles,
+  Square,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type { BrainDumpDraftQuest, QuestTier } from '../types';
+import { makeId } from '../lib/rpg';
+
+interface BrainDumpModalProps {
+  isOpen: boolean;
+  activeDailyCount: number;
+  onClose: () => void;
+  onCommitQuests: (drafts: BrainDumpDraftQuest[]) => void;
+}
+
+const EXAMPLE_DUMP =
+  "My head is full today—I still haven't filed my expense report from last month and I'm dreading it. I also need to reply to Sam's email about Thursday's meeting, clear off my desk before I start working, buy oat milk and coffee beans, and finally schedule my car oil change.";
+
+function pickSupportedAudioMime(): string {
+  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+    return 'audio/webm';
+  }
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/mp4',
+    'audio/ogg;codecs=opus',
+    'audio/ogg',
+  ];
+  for (const candidate of candidates) {
+    if (MediaRecorder.isTypeSupported(candidate)) {
+      return candidate;
+    }
+  }
+  return '';
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = String(reader.result ?? '');
+      const commaIdx = result.indexOf(',');
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error('Could not read recorded audio.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function formatRecordingDuration(seconds: number): string {
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export function BrainDumpModal({
+  isOpen,
+  activeDailyCount,
+  onClose,
+  onCommitQuests,
+}: BrainDumpModalProps) {
+  const [dumpText, setDumpText] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [encouragement, setEncouragement] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<BrainDumpDraftQuest[]>([]);
+
+  // Voice-to-text state
+  const [isRecording, setIsRecording] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [audioLevels, setAudioLevels] = useState<number[]>([0.2, 0.3, 0.25, 0.35, 0.2]);
+  const [voiceNote, setVoiceNote] = useState<string | null>(null);
+
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const cancelRecordingRef = useRef(false);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const animFrameRef = useRef<number | null>(null);
+
+  const cleanupMediaResources = useCallback(() => {
+    if (animFrameRef.current !== null) {
+      cancelAnimationFrame(animFrameRef.current);
+      animFrameRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      audioCtxRef.current.close().catch(() => {});
+      audioCtxRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+    }
+    mediaRecorderRef.current = null;
+  }, []);
+
+  const cancelVoiceRecording = useCallback(() => {
+    cancelRecordingRef.current = true;
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    }
+    cleanupMediaResources();
+    setIsRecording(false);
+    setRecordingSeconds(0);
+  }, [cleanupMediaResources]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      if (isRecording) {
+        cancelVoiceRecording();
+      }
+      return;
+    }
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (isRecording) cancelVoiceRecording();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [isOpen, isRecording, cancelVoiceRecording, onClose]);
+
+  useEffect(() => {
+    return () => {
+      cleanupMediaResources();
+    };
+  }, [cleanupMediaResources]);
+
+  useEffect(() => {
+    if (!isRecording) return;
+    const interval = window.setInterval(() => {
+      setRecordingSeconds((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [isRecording]);
+
+  if (!isOpen) return null;
+
+  const transcribeBlob = async (blob: Blob, mimeType: string) => {
+    setIsTranscribing(true);
+    setError(null);
+    setVoiceNote(null);
+
+    try {
+      const audioBase64 = await blobToBase64(blob);
+      const response = await fetch('/api/ai/transcribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          audioBase64,
+          mimeType: mimeType || blob.type || 'audio/webm',
+        }),
+      });
+      const data = await response.json();
+
+      if (!response.ok) {
+        setError(data?.error || 'Could not transcribe that recording right now.');
+        return;
+      }
+
+      const transcript = typeof data.transcript === 'string' ? data.transcript.trim() : '';
+      if (transcript) {
+        setDumpText((prev) => {
+          const trimmedPrev = prev.trim();
+          return trimmedPrev ? `${trimmedPrev}\n${transcript}` : transcript;
+        });
+        setVoiceNote('Voice note added to your Brain Dump. Edit anything or tap Break Into Quests.');
+      }
+    } catch {
+      setError('Network error while transcribing your voice note. Please try again.');
+    } finally {
+      setIsTranscribing(false);
+    }
+  };
+
+  const handleStartRecording = async () => {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setError('Microphone recording is not supported in this browser.');
+      return;
+    }
+
+    setError(null);
+    setVoiceNote(null);
+    cancelRecordingRef.current = false;
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+
+      const mimeType = pickSupportedAudioMime();
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+
+      chunksRef.current = [];
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) {
+          chunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        const wasCanceled = cancelRecordingRef.current;
+        const recordedType = recorder.mimeType || mimeType || 'audio/webm';
+        const audioBlob = new Blob(chunksRef.current, { type: recordedType });
+        chunksRef.current = [];
+        cleanupMediaResources();
+        setIsRecording(false);
+        setRecordingSeconds(0);
+
+        if (!wasCanceled && audioBlob.size > 0) {
+          void transcribeBlob(audioBlob, recordedType);
+        }
+      };
+
+      // Calm live audio meter using Web Audio AnalyserNode
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        const audioCtx = new AudioCtx();
+        audioCtxRef.current = audioCtx;
+        const source = audioCtx.createMediaStreamSource(stream);
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 64;
+        source.connect(analyser);
+        const dataArray = new Uint8Array(analyser.frequencyBinCount);
+
+        const sampleLevels = () => {
+          analyser.getByteFrequencyData(dataArray);
+          const buckets = [2, 5, 9, 14, 20].map((idx) => {
+            const val = dataArray[idx] ?? 0;
+            return Math.max(0.18, Math.min(1, val / 170));
+          });
+          setAudioLevels(buckets);
+          animFrameRef.current = requestAnimationFrame(sampleLevels);
+        };
+        animFrameRef.current = requestAnimationFrame(sampleLevels);
+      }
+
+      mediaRecorderRef.current = recorder;
+      setRecordingSeconds(0);
+      setIsRecording(true);
+      recorder.start(250);
+    } catch (err: unknown) {
+      cleanupMediaResources();
+      const errName = err instanceof DOMException ? err.name : '';
+      if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+        setError('Microphone permission was denied. Allow microphone access in your browser to use voice capture.');
+      } else if (errName === 'NotFoundError') {
+        setError('No microphone was found on this device.');
+      } else {
+        setError('Could not start voice recording. Please check your microphone and try again.');
+      }
+    }
+  };
+
+  const handleStopAndTranscribe = () => {
+    cancelRecordingRef.current = false;
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    }
+  };
+
+  const handleAnalyze = async () => {
+    const cleaned = dumpText.trim();
+    if (!cleaned) {
+      setError('Type or speak whatever is swirling in your head first.');
+      return;
+    }
+
+    setLoading(true);
+    setError(null);
+    setEncouragement(null);
+
+    try {
+      const response = await fetch('/api/ai/brain-dump', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          dumpText: cleaned,
+          activeDailyCount,
+        }),
+      });
+      const data = await response.json();
+
+      if (!response.ok) {
+        setError(data?.error || 'Could not organize your brain dump right now.');
+        setLoading(false);
+        return;
+      }
+
+      const parsedQuests: BrainDumpDraftQuest[] = Array.isArray(data.quests)
+        ? data.quests.map((q: {
+            title: string;
+            notes?: string;
+            tier: QuestTier;
+            estimatedMinutes: number;
+            xpReward: number;
+            microSteps: { label: string; minutes: number }[];
+          }) => ({
+            tempId: makeId('draft'),
+            selected: true,
+            title: q.title,
+            notes: q.notes || '',
+            tier: q.tier,
+            estimatedMinutes: q.estimatedMinutes,
+            xpReward: q.xpReward,
+            microSteps: q.microSteps.map((s) => ({
+              id: makeId('dstep'),
+              label: s.label,
+              minutes: s.minutes,
+            })),
+          }))
+        : [];
+
+      if (parsedQuests.length === 0) {
+        setError('No clear tasks were detected. Try writing or speaking a sentence or two about what you want to get done.');
+      } else {
+        setDrafts(parsedQuests);
+        setEncouragement(data.encouragement || null);
+      }
+    } catch {
+      setError('Network error while connecting to the AI organizer. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const toggleDraftSelected = (tempId: string) => {
+    setDrafts((prev) =>
+      prev.map((d) => (d.tempId === tempId ? { ...d, selected: !d.selected } : d))
+    );
+  };
+
+  const updateDraftTier = (tempId: string, tier: QuestTier) => {
+    setDrafts((prev) =>
+      prev.map((d) => (d.tempId === tempId ? { ...d, tier } : d))
+    );
+  };
+
+  const updateDraftTitle = (tempId: string, title: string) => {
+    setDrafts((prev) =>
+      prev.map((d) => (d.tempId === tempId ? { ...d, title } : d))
+    );
+  };
+
+  const removeDraftStep = (tempId: string, stepId: string) => {
+    setDrafts((prev) =>
+      prev.map((d) =>
+        d.tempId === tempId
+          ? { ...d, microSteps: d.microSteps.filter((s) => s.id !== stepId) }
+          : d
+      )
+    );
+  };
+
+  const handleConfirm = () => {
+    const selected = drafts.filter((d) => d.selected && d.title.trim().length > 0);
+    if (selected.length === 0) return;
+    onCommitQuests(selected);
+    setDumpText('');
+    setDrafts([]);
+    setEncouragement(null);
+    setError(null);
+    setVoiceNote(null);
+    onClose();
+  };
+
+  const selectedCount = drafts.filter((d) => d.selected).length;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-ink/45 backdrop-blur-[2px]"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          if (isRecording) cancelVoiceRecording();
+          onClose();
+        }
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="brain-dump-title"
+        className="w-full max-w-2xl max-h-[88vh] flex flex-col bg-paper border border-stone-border rounded-2xl shadow-xl overflow-hidden"
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between px-6 py-4 border-b border-stone-border shrink-0">
+          <div>
+            <h2 id="brain-dump-title" className="font-display text-xl font-semibold text-ink">
+              AI Brain Dump
+            </h2>
+            <p className="text-xs text-umber mt-0.5">
+              Type or speak messy thoughts—get calm priorities and tiny 2–10 minute starter steps.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (isRecording) cancelVoiceRecording();
+              onClose();
+            }}
+            aria-label="Close Brain Dump"
+            className="p-2 -mr-2 rounded-lg text-umber hover:text-ink hover:bg-linen transition-colors"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Scrollable Body */}
+        <div className="p-6 overflow-y-auto space-y-5 flex-1">
+          {drafts.length === 0 ? (
+            <>
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                  <label htmlFor="brain-dump-input" className="text-sm font-medium text-ink">
+                    What is taking up mental space right now?
+                  </label>
+                  <div className="flex items-center gap-3">
+                    {!isRecording && !isTranscribing && (
+                      <button
+                        type="button"
+                        onClick={handleStartRecording}
+                        disabled={loading}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-clay-soft text-clay-dark hover:bg-clay hover:text-white disabled:opacity-50 transition-colors whitespace-nowrap"
+                      >
+                        <Mic className="w-3.5 h-3.5" />
+                        <span>Speak Brain Dump</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDumpText(EXAMPLE_DUMP);
+                        setError(null);
+                        setVoiceNote(null);
+                      }}
+                      className="text-xs font-medium text-sage hover:text-sage-dark underline underline-offset-2 whitespace-nowrap"
+                    >
+                      Try an example
+                    </button>
+                  </div>
+                </div>
+
+                {/* Live Voice Recording Bar */}
+                {isRecording && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="mb-3 p-3.5 rounded-xl bg-clay-soft border border-clay/30 flex flex-wrap items-center justify-between gap-3"
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="flex items-end gap-1 h-5 px-1" aria-hidden="true">
+                        {audioLevels.map((lvl, idx) => (
+                          <span
+                            key={idx}
+                            className="w-1 h-5 rounded-full bg-clay origin-bottom transition-transform duration-100"
+                            style={{ transform: `scaleY(${lvl})` }}
+                          />
+                        ))}
+                      </div>
+                      <div>
+                        <p className="text-xs font-semibold text-clay-dark">
+                          Listening... talk freely at your own pace
+                        </p>
+                        <p className="text-xs font-mono tabular-nums text-umber">
+                          Recording · {formatRecordingDuration(recordingSeconds)}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={cancelVoiceRecording}
+                        className="px-3 py-1.5 rounded-lg text-xs font-medium text-umber hover:text-ink transition-colors whitespace-nowrap"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleStopAndTranscribe}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-clay text-white hover:bg-clay-dark transition-colors whitespace-nowrap"
+                      >
+                        <Square className="w-3 h-3 fill-current" />
+                        <span>Stop & Transcribe</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Transcribing Status */}
+                {isTranscribing && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="mb-3 p-3.5 rounded-xl bg-sage-soft/80 border border-sage/25 flex items-center gap-2.5 text-xs font-medium text-sage-dark"
+                  >
+                    <Loader2 className="w-4 h-4 animate-spin text-sage shrink-0" />
+                    <span>Transcribing your voice note into text...</span>
+                  </div>
+                )}
+
+                {voiceNote && !isRecording && !isTranscribing && (
+                  <p className="mb-2.5 text-xs font-medium text-sage-dark" role="status">
+                    {voiceNote}
+                  </p>
+                )}
+
+                <textarea
+                  id="brain-dump-input"
+                  rows={6}
+                  autoFocus
+                  value={dumpText}
+                  onChange={(e) => setDumpText(e.target.value)}
+                  placeholder="Write or speak everything without organizing it... e.g., answer Maria's text, finish slides by 4pm, fold laundry, call pharmacy, stop putting off tax receipts..."
+                  className="w-full p-4 rounded-xl bg-cream border border-stone-border text-sm text-ink placeholder:text-umber/65 leading-relaxed resize-y"
+                />
+                <p className="text-xs text-umber mt-2">
+                  Today currently has <span className="font-mono tabular-nums font-medium text-ink">{activeDailyCount}/3</span> Daily Priorities filled. Extra quests will be neatly placed in Boss Battles or Side Quests.
+                </p>
+              </div>
+
+              {loading && (
+                <div className="space-y-3 pt-2" aria-live="polite">
+                  <div className="flex items-center gap-2 text-xs font-medium text-sage">
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Sorting thoughts into tiny, winnable quests...</span>
+                  </div>
+                  {[1, 2].map((n) => (
+                    <div
+                      key={n}
+                      className="p-4 rounded-xl border border-stone-border bg-cream/60 animate-pulse space-y-2.5"
+                    >
+                      <div className="h-3 w-36 bg-linen rounded" />
+                      <div className="h-4 w-3/4 bg-linen rounded" />
+                      <div className="h-3 w-2/3 bg-linen rounded" />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="space-y-4">
+              {encouragement && (
+                <p className="text-sm text-sage-dark bg-sage-soft/75 border border-sage/20 rounded-xl px-4 py-3 leading-relaxed">
+                  {encouragement}
+                </p>
+              )}
+
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-medium text-umber">
+                  Review and adjust before adding to your board ({selectedCount} selected)
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDrafts([]);
+                    setEncouragement(null);
+                  }}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-umber hover:text-ink"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Edit raw text</span>
+                </button>
+              </div>
+
+              <div className="space-y-3">
+                {drafts.map((draft) => (
+                  <div
+                    key={draft.tempId}
+                    className={`p-4 rounded-xl border transition-colors ${
+                      draft.selected
+                        ? 'bg-cream/60 border-stone-strong'
+                        : 'bg-paper border-stone-border opacity-55'
+                    }`}
+                  >
+                    <div className="flex items-start gap-3">
+                      <button
+                        type="button"
+                        onClick={() => toggleDraftSelected(draft.tempId)}
+                        aria-label={`Select ${draft.title}`}
+                        className={`mt-1 w-5 h-5 rounded-md border flex items-center justify-center shrink-0 ${
+                          draft.selected
+                            ? 'bg-sage border-sage text-white'
+                            : 'border-stone-strong bg-paper text-transparent'
+                        }`}
+                      >
+                        <Check className="w-3.5 h-3.5" strokeWidth={2.5} />
+                      </button>
+
+                      <div className="flex-1 min-w-0 space-y-2">
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                          <input
+                            type="text"
+                            value={draft.title}
+                            onChange={(e) => updateDraftTitle(draft.tempId, e.target.value)}
+                            className="flex-1 min-w-0 bg-paper border border-stone-border rounded-lg px-2.5 py-1.5 text-sm font-semibold text-ink"
+                          />
+                          <select
+                            aria-label="Quest tier"
+                            value={draft.tier}
+                            onChange={(e) => updateDraftTier(draft.tempId, e.target.value as QuestTier)}
+                            className="px-2.5 py-1.5 text-xs font-medium bg-paper border border-stone-border rounded-lg text-ink shrink-0"
+                          >
+                            <option value="daily">Daily Priority</option>
+                            <option value="boss">Boss Battle</option>
+                            <option value="side">Side Quest</option>
+                          </select>
+                        </div>
+
+                        <div className="text-xs text-umber font-mono tabular-nums">
+                          +{draft.xpReward} XP · {draft.estimatedMinutes} min
+                        </div>
+
+                        <ul className="space-y-1.5 pt-1">
+                          {draft.microSteps.map((step) => (
+                            <li
+                              key={step.id}
+                              className="flex items-center justify-between gap-2 text-xs text-ink"
+                            >
+                              <span className="truncate">
+                                • {step.label}{' '}
+                                <span className="text-umber font-mono tabular-nums">({step.minutes}m)</span>
+                              </span>
+                              {draft.microSteps.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => removeDraftStep(draft.tempId, step.id)}
+                                  aria-label="Remove micro-step"
+                                  className="text-umber hover:text-clay p-1 shrink-0"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {error && (
+            <div
+              role="alert"
+              className="p-3.5 rounded-xl bg-clay-soft border border-clay/25 text-sm text-clay-dark flex items-center justify-between gap-3"
+            >
+              <span>{error}</span>
+              {dumpText.trim() && !isRecording && !isTranscribing && (
+                <button
+                  type="button"
+                  onClick={handleAnalyze}
+                  className="text-xs font-semibold underline shrink-0"
+                >
+                  Retry
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Footer Actions */}
+        <div className="px-6 py-4 border-t border-stone-border bg-cream/60 flex items-center justify-end gap-3 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              if (isRecording) cancelVoiceRecording();
+              onClose();
+            }}
+            className="px-4 py-2 rounded-lg text-sm font-medium text-umber hover:text-ink transition-colors whitespace-nowrap"
+          >
+            Cancel
+          </button>
+
+          {drafts.length === 0 ? (
+            <button
+              type="button"
+              onClick={handleAnalyze}
+              disabled={loading || isRecording || isTranscribing || !dumpText.trim()}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold bg-sage text-white hover:bg-sage-dark disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+            >
+              {loading ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Organizing...</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-4 h-4" />
+                  <span>Break Into Quests</span>
+                </>
+              )}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleConfirm}
+              disabled={selectedCount === 0}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold bg-sage text-white hover:bg-sage-dark disabled:opacity-50 transition-colors whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add {selectedCount} {selectedCount === 1 ? 'Quest' : 'Quests'}</span>
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
