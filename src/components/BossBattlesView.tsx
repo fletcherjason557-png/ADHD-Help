@@ -1,17 +1,34 @@
 import { useState } from 'react';
 import { CheckCircle2, Plus, Shield } from 'lucide-react';
-import type { Quest } from '../types';
+import type { EnergyLevel, Quest, QuestTier, RecurrenceRule, ShrinkErrorState, StuckReason } from '../types';
 import { BossEncounterPanel } from './BossEncounterPanel';
 
 interface BossBattlesViewProps {
   activeBosses: Quest[];
   defeatedBosses: Quest[];
   shrinkingStepId: string | null;
-  shrinkError: string | null;
+  shrinkError: ShrinkErrorState | null;
   onToggleStep: (questId: string, stepId: string) => void;
   onShrinkStep: (questId: string, stepId: string) => void;
+  onStuckRescue: (questId: string, stepId: string, reason: StuckReason) => void;
+  onQuickSprint: (questId: string, stepId: string, minutes: number, modeLabel?: string) => void;
+  onAddStep: (questId: string, label: string, minutes: number) => void;
+  onUpdateQuest: (
+    questId: string,
+    patch: Partial<Pick<Quest, 'title' | 'notes' | 'dueLabel' | 'recurrence' | 'energyLevel'>>
+  ) => void;
+  onUpdateStep: (questId: string, stepId: string, label: string, minutes: number) => void;
+  onDeleteStep: (questId: string, stepId: string) => void;
+  onMoveStepToTop: (questId: string, stepId: string) => void;
+  onChangeTier: (questId: string, newTier: QuestTier) => void;
+  onDeleteQuest: (questId: string) => void;
   onStartFocus: (questId: string, stepId?: string) => void;
-  onCreateBoss: (title: string, notes: string, steps: string[]) => void;
+  onCreateBoss: (
+    title: string,
+    notes: string,
+    steps: string[],
+    meta?: { dueLabel?: string; recurrence?: RecurrenceRule; energyLevel?: EnergyLevel }
+  ) => void;
 }
 
 export function BossBattlesView({
@@ -21,12 +38,23 @@ export function BossBattlesView({
   shrinkError,
   onToggleStep,
   onShrinkStep,
+  onStuckRescue,
+  onQuickSprint,
+  onAddStep,
+  onUpdateQuest,
+  onUpdateStep,
+  onDeleteStep,
+  onMoveStepToTop,
+  onChangeTier,
+  onDeleteQuest,
   onStartFocus,
   onCreateBoss,
 }: BossBattlesViewProps) {
   const [showForm, setShowForm] = useState(false);
   const [title, setTitle] = useState('');
   const [notes, setNotes] = useState('');
+  const [dueLabel, setDueLabel] = useState('');
+  const [recurrence, setRecurrence] = useState<RecurrenceRule>('none');
   const [stepsRaw, setStepsRaw] = useState('');
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -44,11 +72,18 @@ export function BossBattlesView({
       notes.trim(),
       steps.length > 0
         ? steps
-        : ['Spend 2 minutes opening the files or gathering what you need', 'Complete the first small section']
+        : ['Spend 2 minutes opening the files or gathering what you need', 'Complete the first small section'],
+      {
+        dueLabel: dueLabel.trim() || undefined,
+        recurrence,
+        energyLevel: 'high',
+      }
     );
 
     setTitle('');
     setNotes('');
+    setDueLabel('');
+    setRecurrence('none');
     setStepsRaw('');
     setShowForm(false);
   };
@@ -117,6 +152,38 @@ export function BossBattlesView({
             </div>
           </div>
 
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label htmlFor="boss-due" className="block text-xs font-medium text-umber mb-1.5">
+                Gentle target date (optional)
+              </label>
+              <input
+                id="boss-due"
+                type="text"
+                value={dueLabel}
+                onChange={(e) => setDueLabel(e.target.value)}
+                placeholder="e.g., Friday · 5pm"
+                className="w-full px-3.5 py-2.5 text-sm bg-cream border border-stone-border rounded-lg text-ink"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="boss-recurrence" className="block text-xs font-medium text-umber mb-1.5">
+                Recurrence
+              </label>
+              <select
+                id="boss-recurrence"
+                value={recurrence}
+                onChange={(e) => setRecurrence(e.target.value as RecurrenceRule)}
+                className="w-full px-3 py-2.5 text-sm bg-cream border border-stone-border rounded-lg text-ink"
+              >
+                <option value="none">One-time Boss</option>
+                <option value="weekly">Weekly Boss (auto-resets)</option>
+                <option value="daily">Daily Boss</option>
+              </select>
+            </div>
+          </div>
+
           <div>
             <label htmlFor="boss-steps" className="block text-xs font-medium text-umber mb-1.5">
               Micro-step strikes (one per line)
@@ -168,6 +235,15 @@ export function BossBattlesView({
               shrinkError={shrinkError}
               onToggleStep={onToggleStep}
               onShrinkStep={onShrinkStep}
+              onStuckRescue={onStuckRescue}
+              onQuickSprint={onQuickSprint}
+              onAddStep={onAddStep}
+              onUpdateQuest={onUpdateQuest}
+              onUpdateStep={onUpdateStep}
+              onDeleteStep={onDeleteStep}
+              onMoveStepToTop={onMoveStepToTop}
+              onChangeTier={onChangeTier}
+              onDeleteQuest={onDeleteQuest}
               onStartFocus={onStartFocus}
             />
           ))}

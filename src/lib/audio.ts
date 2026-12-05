@@ -1,6 +1,6 @@
-import type { ChimeStyle } from '../types';
+import type { AmbientSound, ChimeStyle } from '../types';
 
-export type ChimeEvent = 'step' | 'quest' | 'levelup' | 'nudge' | 'halfway' | 'timerDone';
+export type ChimeEvent = 'step' | 'quest' | 'levelup' | 'nudge' | 'halfway' | 'timerDone' | 'breakDone';
 
 let sharedAudioCtx: AudioContext | null = null;
 
@@ -92,7 +92,209 @@ export function playSoftChime(style: ChimeStyle, event: ChimeEvent): void {
       playNote(ctx, 587.33, 0.28, baseDecay * 1.6, wave, vol);
       break;
     }
+    case 'breakDone': {
+      playNote(ctx, 440.0, 0, baseDecay * 1.1, wave, vol * 0.8);
+      playNote(ctx, 587.33, 0.16, baseDecay * 1.3, wave, vol * 0.85);
+      break;
+    }
   }
+}
+
+// ============================================================================
+// Web Audio Ambient Soundscapes (zero external files, smooth fade in/out)
+// ============================================================================
+
+interface AmbientController {
+  kind: AmbientSound;
+  masterGain: GainNode;
+  sources: AudioScheduledSourceNode[];
+  nodes: AudioNode[];
+  crackleTimer?: number;
+}
+
+let ambientController: AmbientController | null = null;
+
+function createNoiseBuffer(ctx: AudioContext, type: 'brown' | 'pink' | 'white', seconds = 4): AudioBuffer {
+  const sampleRate = ctx.sampleRate;
+  const length = sampleRate * seconds;
+  const buffer = ctx.createBuffer(2, length, sampleRate);
+
+  for (let ch = 0; ch < 2; ch++) {
+    const data = buffer.getChannelData(ch);
+    if (type === 'brown') {
+      let lastOut = 0;
+      for (let i = 0; i < length; i++) {
+        const white = Math.random() * 2 - 1;
+        lastOut = (lastOut + 0.02 * white) / 1.02;
+        data[i] = Math.max(-1, Math.min(1, lastOut * 3.2));
+      }
+    } else if (type === 'pink') {
+      let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+      for (let i = 0; i < length; i++) {
+        const white = Math.random() * 2 - 1;
+        b0 = 0.99886 * b0 + white * 0.0555179;
+        b1 = 0.99332 * b1 + white * 0.0750759;
+        b2 = 0.96900 * b2 + white * 0.1538520;
+        b3 = 0.86650 * b3 + white * 0.3104856;
+        b4 = 0.55000 * b4 + white * 0.5329522;
+        b5 = -0.7616 * b5 - white * 0.0168980;
+        data[i] = Math.max(-1, Math.min(1, (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.09));
+        b6 = white * 0.115926;
+      }
+    } else {
+      for (let i = 0; i < length; i++) {
+        data[i] = Math.random() * 2 - 1;
+      }
+    }
+  }
+  return buffer;
+}
+
+export function stopAmbientSound(): void {
+  if (!ambientController) return;
+  const ctrl = ambientController;
+  ambientController = null;
+
+  if (ctrl.crackleTimer !== undefined) {
+    window.clearInterval(ctrl.crackleTimer);
+  }
+
+  const ctx = sharedAudioCtx;
+  if (ctx) {
+    try {
+      ctrl.masterGain.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.08);
+    } catch {
+      // ignore
+    }
+  }
+
+  window.setTimeout(() => {
+    ctrl.sources.forEach((s) => {
+      try {
+        s.stop();
+      } catch {
+        // ignore
+      }
+    });
+    ctrl.nodes.forEach((n) => {
+      try {
+        n.disconnect();
+      } catch {
+        // ignore
+      }
+    });
+  }, 280);
+}
+
+export function setAmbientVolume(volume: number): void {
+  if (!ambientController || !sharedAudioCtx) return;
+  const safe = Math.max(0.0001, Math.min(1, volume)) * 0.45;
+  ambientController.masterGain.gain.setTargetAtTime(safe, sharedAudioCtx.currentTime, 0.06);
+}
+
+export function startAmbientSound(kind: AmbientSound, volume: number): void {
+  if (kind === 'off') {
+    stopAmbientSound();
+    return;
+  }
+
+  if (ambientController && ambientController.kind === kind) {
+    setAmbientVolume(volume);
+    return;
+  }
+
+  stopAmbientSound();
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const masterGain = ctx.createGain();
+  const targetGain = Math.max(0.0001, Math.min(1, volume)) * 0.45;
+  masterGain.gain.setValueAtTime(0.0001, ctx.currentTime);
+  masterGain.gain.setTargetAtTime(targetGain, ctx.currentTime, 0.15);
+  masterGain.connect(ctx.destination);
+
+  const sources: AudioScheduledSourceNode[] = [];
+  const nodes: AudioNode[] = [masterGain];
+  let crackleTimer: number | undefined;
+
+  if (kind === 'brown' || kind === 'pink') {
+    const src = ctx.createBufferSource();
+    src.buffer = createNoiseBuffer(ctx, kind, 5);
+    src.loop = true;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = kind === 'brown' ? 520 : 1800;
+
+    src.connect(filter);
+    filter.connect(masterGain);
+    src.start();
+    sources.push(src);
+    nodes.push(src, filter);
+  } else if (kind === 'rain') {
+    const src = ctx.createBufferSource();
+    src.buffer = createNoiseBuffer(ctx, 'pink', 5);
+    src.loop = true;
+
+    const bandpass = ctx.createBiquadFilter();
+    bandpass.type = 'bandpass';
+    bandpass.frequency.value = 1250;
+    bandpass.Q.value = 0.65;
+
+    const lfo = ctx.createOscillator();
+    const lfoGain = ctx.createGain();
+    lfo.frequency.value = 0.14;
+    lfoGain.gain.value = 260;
+    lfo.connect(lfoGain);
+    lfoGain.connect(bandpass.frequency);
+
+    src.connect(bandpass);
+    bandpass.connect(masterGain);
+    src.start();
+    lfo.start();
+    sources.push(src, lfo);
+    nodes.push(src, bandpass, lfo, lfoGain);
+  } else if (kind === 'campfire') {
+    const src = ctx.createBufferSource();
+    src.buffer = createNoiseBuffer(ctx, 'brown', 5);
+    src.loop = true;
+
+    const low = ctx.createBiquadFilter();
+    low.type = 'lowpass';
+    low.frequency.value = 340;
+
+    src.connect(low);
+    low.connect(masterGain);
+    src.start();
+    sources.push(src);
+    nodes.push(src, low);
+
+    // Subtle soft crackle embers
+    crackleTimer = window.setInterval(() => {
+      if (!sharedAudioCtx || !ambientController || ambientController.kind !== 'campfire') return;
+      if (Math.random() > 0.45) return;
+      const now = sharedAudioCtx.currentTime;
+      const crackleBuf = sharedAudioCtx.createBuffer(1, Math.floor(sharedAudioCtx.sampleRate * 0.025), sharedAudioCtx.sampleRate);
+      const data = crackleBuf.getChannelData(0);
+      for (let i = 0; i < data.length; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (data.length * 0.25));
+      }
+      const burst = sharedAudioCtx.createBufferSource();
+      burst.buffer = crackleBuf;
+      const hp = sharedAudioCtx.createBiquadFilter();
+      hp.type = 'bandpass';
+      hp.frequency.value = 1800 + Math.random() * 2200;
+      const g = sharedAudioCtx.createGain();
+      g.gain.value = 0.14 + Math.random() * 0.18;
+
+      burst.connect(hp);
+      hp.connect(g);
+      g.connect(masterGain);
+      burst.start(now);
+    }, 260);
+  }
+
+  ambientController = { kind, masterGain, sources, nodes, crackleTimer };
 }
 
 export function isBrowserNotificationSupported(): boolean {

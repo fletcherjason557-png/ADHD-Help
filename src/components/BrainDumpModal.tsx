@@ -10,18 +10,30 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { BrainDumpDraftQuest, QuestTier } from '../types';
+import type {
+  BrainDumpDraftQuest,
+  EnergyLevel,
+  QuestTier,
+  RecurrenceRule,
+  TimeBlock,
+} from '../types';
 import { makeId } from '../lib/rpg';
 
 interface BrainDumpModalProps {
   isOpen: boolean;
+  autoStartVoice?: boolean;
   activeDailyCount: number;
+  dailyCap: number;
   onClose: () => void;
   onCommitQuests: (drafts: BrainDumpDraftQuest[]) => void;
 }
 
+const DRAFT_STORAGE_KEY = 'hearthquest_brain_dump_draft_v1';
+const MAX_DUMP_CHARS = 4000;
+const MAX_RECORDING_SECONDS = 120;
+
 const EXAMPLE_DUMP =
-  "My head is full today—I still haven't filed my expense report from last month and I'm dreading it. I also need to reply to Sam's email about Thursday's meeting, clear off my desk before I start working, buy oat milk and coffee beans, and finally schedule my car oil change.";
+  "My head is full today—I still haven't filed my expense report from last month and I'm dreading it. I also need to reply to Sam's email about Thursday's meeting by 4pm, clear off my desk before I start working, buy oat milk and coffee beans, and finally schedule my car oil change.";
 
 function pickSupportedAudioMime(): string {
   if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
@@ -63,11 +75,21 @@ function formatRecordingDuration(seconds: number): string {
 
 export function BrainDumpModal({
   isOpen,
+  autoStartVoice = false,
   activeDailyCount,
+  dailyCap,
   onClose,
   onCommitQuests,
 }: BrainDumpModalProps) {
-  const [dumpText, setDumpText] = useState('');
+  const [dumpText, setDumpText] = useState(() => {
+    if (typeof window === 'undefined') return '';
+    try {
+      return window.sessionStorage.getItem(DRAFT_STORAGE_KEY) ?? '';
+    } catch {
+      return '';
+    }
+  });
+  const [autoOrganizeVoice, setAutoOrganizeVoice] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [encouragement, setEncouragement] = useState<string | null>(null);
@@ -86,6 +108,23 @@ export function BrainDumpModal({
   const cancelRecordingRef = useRef(false);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const animFrameRef = useRef<number | null>(null);
+  const autoVoiceTriggeredRef = useRef(false);
+  const dumpTextRef = useRef(dumpText);
+  dumpTextRef.current = dumpText;
+
+  // Persist raw draft in sessionStorage so accidental refreshes never lose it
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      if (dumpText) {
+        window.sessionStorage.setItem(DRAFT_STORAGE_KEY, dumpText);
+      } else {
+        window.sessionStorage.removeItem(DRAFT_STORAGE_KEY);
+      }
+    } catch {
+      // ignore
+    }
+  }, [dumpText]);
 
   const cleanupMediaResources = useCallback(() => {
     if (animFrameRef.current !== null) {
@@ -113,77 +152,136 @@ export function BrainDumpModal({
     setRecordingSeconds(0);
   }, [cleanupMediaResources]);
 
-  useEffect(() => {
-    if (!isOpen) {
-      if (isRecording) {
-        cancelVoiceRecording();
+  const runAnalyzeWithText = useCallback(
+    async (textToAnalyze: string) => {
+      const cleaned = textToAnalyze.trim();
+      if (!cleaned) {
+        setError('Type or speak whatever is swirling in your head first.');
+        return;
       }
-      return;
-    }
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (isRecording) cancelVoiceRecording();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [isOpen, isRecording, cancelVoiceRecording, onClose]);
-
-  useEffect(() => {
-    return () => {
-      cleanupMediaResources();
-    };
-  }, [cleanupMediaResources]);
-
-  useEffect(() => {
-    if (!isRecording) return;
-    const interval = window.setInterval(() => {
-      setRecordingSeconds((prev) => prev + 1);
-    }, 1000);
-    return () => window.clearInterval(interval);
-  }, [isRecording]);
-
-  if (!isOpen) return null;
-
-  const transcribeBlob = async (blob: Blob, mimeType: string) => {
-    setIsTranscribing(true);
-    setError(null);
-    setVoiceNote(null);
-
-    try {
-      const audioBase64 = await blobToBase64(blob);
-      const response = await fetch('/api/ai/transcribe', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          audioBase64,
-          mimeType: mimeType || blob.type || 'audio/webm',
-        }),
-      });
-      const data = await response.json();
-
-      if (!response.ok) {
-        setError(data?.error || 'Could not transcribe that recording right now.');
+      if (cleaned.length > MAX_DUMP_CHARS) {
+        setError(`Brain dump is too long (${cleaned.length}/${MAX_DUMP_CHARS} characters).`);
         return;
       }
 
-      const transcript = typeof data.transcript === 'string' ? data.transcript.trim() : '';
-      if (transcript) {
-        setDumpText((prev) => {
-          const trimmedPrev = prev.trim();
-          return trimmedPrev ? `${trimmedPrev}\n${transcript}` : transcript;
-        });
-        setVoiceNote('Voice note added to your Brain Dump. Edit anything or tap Break Into Quests.');
-      }
-    } catch {
-      setError('Network error while transcribing your voice note. Please try again.');
-    } finally {
-      setIsTranscribing(false);
-    }
-  };
+      setLoading(true);
+      setError(null);
+      setEncouragement(null);
 
-  const handleStartRecording = async () => {
+      try {
+        const response = await fetch('/api/ai/brain-dump', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            dumpText: cleaned,
+            activeDailyCount,
+            dailyCap,
+          }),
+        });
+        const data = await response.json();
+
+        if (!response.ok) {
+          setError(data?.error || 'Could not organize your brain dump right now.');
+          setLoading(false);
+          return;
+        }
+
+        const parsedQuests: BrainDumpDraftQuest[] = Array.isArray(data.quests)
+          ? data.quests.map(
+              (q: {
+                title: string;
+                notes?: string;
+                tier: QuestTier;
+                estimatedMinutes: number;
+                xpReward: number;
+                energyLevel?: EnergyLevel;
+                recurrence?: RecurrenceRule;
+                dueLabel?: string;
+                timeBlock?: TimeBlock;
+                microSteps: { label: string; minutes: number }[];
+              }) => ({
+                tempId: makeId('draft'),
+                selected: true,
+                title: q.title,
+                notes: q.notes || '',
+                tier: q.tier,
+                estimatedMinutes: q.estimatedMinutes,
+                xpReward: q.xpReward,
+                energyLevel: q.energyLevel || 'steady',
+                recurrence: q.recurrence || 'none',
+                dueLabel: q.dueLabel || '',
+                timeBlock: q.timeBlock || 'anytime',
+                microSteps: q.microSteps.map((s) => ({
+                  id: makeId('dstep'),
+                  label: s.label,
+                  minutes: s.minutes,
+                })),
+              })
+            )
+          : [];
+
+        if (parsedQuests.length === 0) {
+          setError(
+            'No clear tasks were detected. Try writing or speaking a sentence or two about what you want to get done.'
+          );
+        } else {
+          setDrafts(parsedQuests);
+          setEncouragement(data.encouragement || null);
+        }
+      } catch {
+        setError('Network error while connecting to the AI organizer. Please try again.');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [activeDailyCount, dailyCap]
+  );
+
+  const transcribeBlob = useCallback(
+    async (blob: Blob, mimeType: string) => {
+      setIsTranscribing(true);
+      setError(null);
+      setVoiceNote(null);
+
+      try {
+        const audioBase64 = await blobToBase64(blob);
+        const response = await fetch('/api/ai/transcribe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            audioBase64,
+            mimeType: mimeType || blob.type || 'audio/webm',
+          }),
+        });
+        const data = await response.json();
+
+        if (!response.ok) {
+          setError(data?.error || 'Could not transcribe that recording right now.');
+          return;
+        }
+
+        const transcript = typeof data.transcript === 'string' ? data.transcript.trim() : '';
+        if (transcript) {
+          const prev = dumpTextRef.current.trim();
+          const combined = prev ? `${prev}\n${transcript}` : transcript;
+          setDumpText(combined);
+          if (autoOrganizeVoice) {
+            setVoiceNote('Transcribed! Organizing into quests...');
+            void runAnalyzeWithText(combined);
+          } else {
+            setVoiceNote('Voice note added to your Brain Dump. Edit anything or tap Break Into Quests.');
+          }
+        }
+      } catch {
+        setError('Network error while transcribing your voice note. Please try again.');
+      } finally {
+        setIsTranscribing(false);
+      }
+    },
+    [autoOrganizeVoice, runAnalyzeWithText]
+  );
+
+  const handleStartRecording = useCallback(async () => {
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       setError('Microphone recording is not supported in this browser.');
       return;
@@ -223,7 +321,6 @@ export function BrainDumpModal({
         }
       };
 
-      // Calm live audio meter using Web Audio AnalyserNode
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -263,78 +360,68 @@ export function BrainDumpModal({
         setError('Could not start voice recording. Please check your microphone and try again.');
       }
     }
-  };
+  }, [cleanupMediaResources, transcribeBlob]);
 
-  const handleStopAndTranscribe = () => {
+  const handleStopAndTranscribe = useCallback(() => {
     cancelRecordingRef.current = false;
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
       mediaRecorderRef.current.stop();
     }
-  };
+  }, []);
 
-  const handleAnalyze = async () => {
-    const cleaned = dumpText.trim();
-    if (!cleaned) {
-      setError('Type or speak whatever is swirling in your head first.');
+  // Auto-start voice recording when launched from Quick Catch's Speak button
+  useEffect(() => {
+    if (isOpen && autoStartVoice && !autoVoiceTriggeredRef.current && drafts.length === 0) {
+      autoVoiceTriggeredRef.current = true;
+      void handleStartRecording();
+    }
+    if (!isOpen) {
+      autoVoiceTriggeredRef.current = false;
+    }
+  }, [isOpen, autoStartVoice, drafts.length, handleStartRecording]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      if (isRecording) {
+        cancelVoiceRecording();
+      }
       return;
     }
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (isRecording) cancelVoiceRecording();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [isOpen, isRecording, cancelVoiceRecording, onClose]);
 
-    setLoading(true);
-    setError(null);
-    setEncouragement(null);
+  useEffect(() => {
+    return () => {
+      cleanupMediaResources();
+    };
+  }, [cleanupMediaResources]);
 
-    try {
-      const response = await fetch('/api/ai/brain-dump', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          dumpText: cleaned,
-          activeDailyCount,
-        }),
+  // Recording clock with 2-minute safety cap
+  useEffect(() => {
+    if (!isRecording) return;
+    const interval = window.setInterval(() => {
+      setRecordingSeconds((prev) => {
+        if (prev + 1 >= MAX_RECORDING_SECONDS) {
+          handleStopAndTranscribe();
+          return MAX_RECORDING_SECONDS;
+        }
+        return prev + 1;
       });
-      const data = await response.json();
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [isRecording, handleStopAndTranscribe]);
 
-      if (!response.ok) {
-        setError(data?.error || 'Could not organize your brain dump right now.');
-        setLoading(false);
-        return;
-      }
+  if (!isOpen) return null;
 
-      const parsedQuests: BrainDumpDraftQuest[] = Array.isArray(data.quests)
-        ? data.quests.map((q: {
-            title: string;
-            notes?: string;
-            tier: QuestTier;
-            estimatedMinutes: number;
-            xpReward: number;
-            microSteps: { label: string; minutes: number }[];
-          }) => ({
-            tempId: makeId('draft'),
-            selected: true,
-            title: q.title,
-            notes: q.notes || '',
-            tier: q.tier,
-            estimatedMinutes: q.estimatedMinutes,
-            xpReward: q.xpReward,
-            microSteps: q.microSteps.map((s) => ({
-              id: makeId('dstep'),
-              label: s.label,
-              minutes: s.minutes,
-            })),
-          }))
-        : [];
-
-      if (parsedQuests.length === 0) {
-        setError('No clear tasks were detected. Try writing or speaking a sentence or two about what you want to get done.');
-      } else {
-        setDrafts(parsedQuests);
-        setEncouragement(data.encouragement || null);
-      }
-    } catch {
-      setError('Network error while connecting to the AI organizer. Please try again.');
-    } finally {
-      setLoading(false);
-    }
+  const handleAnalyze = () => {
+    void runAnalyzeWithText(dumpText);
   };
 
   const toggleDraftSelected = (tempId: string) => {
@@ -343,15 +430,26 @@ export function BrainDumpModal({
     );
   };
 
-  const updateDraftTier = (tempId: string, tier: QuestTier) => {
+  const updateDraftField = <K extends keyof BrainDumpDraftQuest>(
+    tempId: string,
+    key: K,
+    value: BrainDumpDraftQuest[K]
+  ) => {
     setDrafts((prev) =>
-      prev.map((d) => (d.tempId === tempId ? { ...d, tier } : d))
+      prev.map((d) => (d.tempId === tempId ? { ...d, [key]: value } : d))
     );
   };
 
-  const updateDraftTitle = (tempId: string, title: string) => {
+  const updateDraftStepLabel = (tempId: string, stepId: string, label: string) => {
     setDrafts((prev) =>
-      prev.map((d) => (d.tempId === tempId ? { ...d, title } : d))
+      prev.map((d) =>
+        d.tempId === tempId
+          ? {
+              ...d,
+              microSteps: d.microSteps.map((s) => (s.id === stepId ? { ...s, label } : s)),
+            }
+          : d
+      )
     );
   };
 
@@ -378,6 +476,7 @@ export function BrainDumpModal({
   };
 
   const selectedCount = drafts.filter((d) => d.selected).length;
+  const charCount = dumpText.length;
 
   return (
     <div
@@ -402,7 +501,7 @@ export function BrainDumpModal({
               AI Brain Dump
             </h2>
             <p className="text-xs text-umber mt-0.5">
-              Type or speak messy thoughts—get calm priorities and tiny 2–10 minute starter steps.
+              Type or speak messy thoughts—get calm priorities, energy tags, due times, and tiny 2–10m steps.
             </p>
           </div>
           <button
@@ -475,7 +574,7 @@ export function BrainDumpModal({
                           Listening... talk freely at your own pace
                         </p>
                         <p className="text-xs font-mono tabular-nums text-umber">
-                          Recording · {formatRecordingDuration(recordingSeconds)}
+                          Recording · {formatRecordingDuration(recordingSeconds)} / 02:00
                         </p>
                       </div>
                     </div>
@@ -521,14 +620,49 @@ export function BrainDumpModal({
                 <textarea
                   id="brain-dump-input"
                   rows={6}
-                  autoFocus
+                  autoFocus={!autoStartVoice}
                   value={dumpText}
                   onChange={(e) => setDumpText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !loading && !isRecording && !isTranscribing) {
+                      e.preventDefault();
+                      handleAnalyze();
+                    }
+                  }}
                   placeholder="Write or speak everything without organizing it... e.g., answer Maria's text, finish slides by 4pm, fold laundry, call pharmacy, stop putting off tax receipts..."
                   className="w-full p-4 rounded-xl bg-cream border border-stone-border text-sm text-ink placeholder:text-umber/65 leading-relaxed resize-y"
                 />
+
+                <div className="flex flex-wrap items-center justify-between gap-2 mt-2 text-xs text-umber">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={autoOrganizeVoice}
+                      onChange={(e) => setAutoOrganizeVoice(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-sage rounded"
+                    />
+                    <span>Auto-organize right after voice stops</span>
+                  </label>
+
+                  <span
+                    className={`font-mono tabular-nums ${
+                      charCount > MAX_DUMP_CHARS
+                        ? 'text-clay font-semibold'
+                        : charCount > 3600
+                        ? 'text-ochre font-medium'
+                        : 'text-umber'
+                    }`}
+                  >
+                    {charCount.toLocaleString()} / {MAX_DUMP_CHARS.toLocaleString()} chars · ⌘/Ctrl+Enter
+                  </span>
+                </div>
+
                 <p className="text-xs text-umber mt-2">
-                  Today currently has <span className="font-mono tabular-nums font-medium text-ink">{activeDailyCount}/3</span> Daily Priorities filled. Extra quests will be neatly placed in Boss Battles or Side Quests.
+                  Today currently has{' '}
+                  <span className="font-mono tabular-nums font-medium text-ink">
+                    {activeDailyCount}/{dailyCap}
+                  </span>{' '}
+                  Daily Priorities filled. Extra quests will be neatly placed in Boss Battles or Side Quests.
                 </p>
               </div>
 
@@ -561,7 +695,7 @@ export function BrainDumpModal({
 
               <div className="flex items-center justify-between">
                 <p className="text-xs font-medium text-umber">
-                  Review and adjust before adding to your board ({selectedCount} selected)
+                  Review and tweak before adding to your board ({selectedCount} selected)
                 </p>
                 <button
                   type="button"
@@ -600,18 +734,20 @@ export function BrainDumpModal({
                         <Check className="w-3.5 h-3.5" strokeWidth={2.5} />
                       </button>
 
-                      <div className="flex-1 min-w-0 space-y-2">
+                      <div className="flex-1 min-w-0 space-y-2.5">
                         <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                           <input
                             type="text"
                             value={draft.title}
-                            onChange={(e) => updateDraftTitle(draft.tempId, e.target.value)}
+                            onChange={(e) => updateDraftField(draft.tempId, 'title', e.target.value)}
                             className="flex-1 min-w-0 bg-paper border border-stone-border rounded-lg px-2.5 py-1.5 text-sm font-semibold text-ink"
                           />
                           <select
                             aria-label="Quest tier"
                             value={draft.tier}
-                            onChange={(e) => updateDraftTier(draft.tempId, e.target.value as QuestTier)}
+                            onChange={(e) =>
+                              updateDraftField(draft.tempId, 'tier', e.target.value as QuestTier)
+                            }
                             className="px-2.5 py-1.5 text-xs font-medium bg-paper border border-stone-border rounded-lg text-ink shrink-0"
                           >
                             <option value="daily">Daily Priority</option>
@@ -620,19 +756,68 @@ export function BrainDumpModal({
                           </select>
                         </div>
 
-                        <div className="text-xs text-umber font-mono tabular-nums">
-                          +{draft.xpReward} XP · {draft.estimatedMinutes} min
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-umber">
+                          <span className="font-mono tabular-nums">
+                            +{draft.xpReward} XP · {draft.estimatedMinutes} min
+                          </span>
+                          <select
+                            aria-label="Energy level"
+                            value={draft.energyLevel}
+                            onChange={(e) =>
+                              updateDraftField(
+                                draft.tempId,
+                                'energyLevel',
+                                e.target.value as EnergyLevel
+                              )
+                            }
+                            className="px-2 py-1 text-[11px] bg-paper border border-stone-border rounded-md text-ink"
+                          >
+                            <option value="low">Low Fog</option>
+                            <option value="steady">Steady</option>
+                            <option value="high">High Focus</option>
+                          </select>
+                          <select
+                            aria-label="Recurrence"
+                            value={draft.recurrence}
+                            onChange={(e) =>
+                              updateDraftField(
+                                draft.tempId,
+                                'recurrence',
+                                e.target.value as RecurrenceRule
+                              )
+                            }
+                            className="px-2 py-1 text-[11px] bg-paper border border-stone-border rounded-md text-ink"
+                          >
+                            <option value="none">One-time</option>
+                            <option value="daily">Daily</option>
+                            <option value="weekdays">Weekdays</option>
+                            <option value="weekly">Weekly</option>
+                          </select>
+                          <input
+                            type="text"
+                            value={draft.dueLabel}
+                            onChange={(e) => updateDraftField(draft.tempId, 'dueLabel', e.target.value)}
+                            placeholder="Due note..."
+                            aria-label="Due label"
+                            className="w-28 px-2 py-1 text-[11px] bg-paper border border-stone-border rounded-md text-ink"
+                          />
                         </div>
 
+                        {/* Un-truncated, editable micro-steps */}
                         <ul className="space-y-1.5 pt-1">
                           {draft.microSteps.map((step) => (
-                            <li
-                              key={step.id}
-                              className="flex items-center justify-between gap-2 text-xs text-ink"
-                            >
-                              <span className="truncate">
-                                • {step.label}{' '}
-                                <span className="text-umber font-mono tabular-nums">({step.minutes}m)</span>
+                            <li key={step.id} className="flex items-start gap-2 text-xs text-ink">
+                              <input
+                                type="text"
+                                value={step.label}
+                                onChange={(e) =>
+                                  updateDraftStepLabel(draft.tempId, step.id, e.target.value)
+                                }
+                                aria-label="Edit micro-step"
+                                className="flex-1 min-w-0 bg-paper border border-stone-border/80 rounded-md px-2 py-1 text-xs text-ink leading-snug"
+                              />
+                              <span className="text-umber font-mono tabular-nums pt-1 shrink-0">
+                                {step.minutes}m
                               </span>
                               {draft.microSteps.length > 1 && (
                                 <button
@@ -641,7 +826,7 @@ export function BrainDumpModal({
                                   aria-label="Remove micro-step"
                                   className="text-umber hover:text-clay p-1 shrink-0"
                                 >
-                                  <Trash2 className="w-3 h-3" />
+                                  <Trash2 className="w-3.5 h-3.5" />
                                 </button>
                               )}
                             </li>
@@ -691,7 +876,13 @@ export function BrainDumpModal({
             <button
               type="button"
               onClick={handleAnalyze}
-              disabled={loading || isRecording || isTranscribing || !dumpText.trim()}
+              disabled={
+                loading ||
+                isRecording ||
+                isTranscribing ||
+                !dumpText.trim() ||
+                charCount > MAX_DUMP_CHARS
+              }
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold bg-sage text-white hover:bg-sage-dark disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
             >
               {loading ? (
@@ -714,7 +905,9 @@ export function BrainDumpModal({
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold bg-sage text-white hover:bg-sage-dark disabled:opacity-50 transition-colors whitespace-nowrap"
             >
               <Plus className="w-4 h-4" />
-              <span>Add {selectedCount} {selectedCount === 1 ? 'Quest' : 'Quests'}</span>
+              <span>
+                Add {selectedCount} {selectedCount === 1 ? 'Quest' : 'Quests'}
+              </span>
             </button>
           )}
         </div>

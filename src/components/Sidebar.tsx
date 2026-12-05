@@ -16,6 +16,7 @@ interface SidebarProps {
   onSelectTab: (tab: ViewTab) => void;
   hero: HeroProfile;
   dailyActiveCount: number;
+  dailyCap: number;
   bossActiveCount: number;
   totalActiveCount: number;
   focus: FocusState;
@@ -34,6 +35,7 @@ export function Sidebar({
   onSelectTab,
   hero,
   dailyActiveCount,
+  dailyCap,
   bossActiveCount,
   totalActiveCount,
   focus,
@@ -47,19 +49,27 @@ export function Sidebar({
   const navItems: {
     id: ViewTab;
     label: string;
+    shortLabel: string;
     icon: typeof Sun;
     meta?: string;
   }[] = [
-    { id: 'today', label: 'Today', icon: Sun, meta: `${dailyActiveCount}/3` },
-    { id: 'bosses', label: 'Boss Battles', icon: Shield, meta: bossActiveCount > 0 ? String(bossActiveCount) : undefined },
-    { id: 'quests', label: 'Quest Log', icon: BookOpen, meta: String(totalActiveCount) },
+    { id: 'today', label: 'Today', shortLabel: 'Today', icon: Sun, meta: `${dailyActiveCount}/${dailyCap}` },
+    {
+      id: 'bosses',
+      label: 'Boss Battles',
+      shortLabel: 'Bosses',
+      icon: Shield,
+      meta: bossActiveCount > 0 ? String(bossActiveCount) : undefined,
+    },
+    { id: 'quests', label: 'Quest Log', shortLabel: 'Quests', icon: BookOpen, meta: String(totalActiveCount) },
     {
       id: 'focus',
       label: 'Focus Timer',
+      shortLabel: focus.isRunning ? formatClock(focus.remainingSeconds) : 'Focus',
       icon: Timer,
       meta: focus.isRunning ? formatClock(focus.remainingSeconds) : undefined,
     },
-    { id: 'hero', label: 'Hero & Nudges', icon: User },
+    { id: 'hero', label: 'Hero & Nudges', shortLabel: 'Hero', icon: User },
   ];
 
   const handleNav = (tab: ViewTab) => {
@@ -198,7 +208,7 @@ export function Sidebar({
             className="w-full text-left px-3.5 py-2.5 rounded-lg bg-sage text-white hover:bg-sage-dark transition-colors duration-150"
           >
             <div className="flex items-center justify-between text-xs text-white/85">
-              <span>Focus countdown active</span>
+              <span>{focus.mode === 'break' ? 'Guided break active' : 'Focus countdown active'}</span>
               <span className="font-mono tabular-nums font-semibold text-white">
                 {formatClock(focus.remainingSeconds)}
               </span>
@@ -232,6 +242,48 @@ export function Sidebar({
           </aside>
         </div>
       )}
+
+      {/* Persistent Mobile Bottom Navigation Bar */}
+      <nav
+        aria-label="Mobile navigation"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-paper/95 backdrop-blur-sm border-t border-stone-border px-2 py-1.5 grid grid-cols-5 gap-1"
+      >
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          const isActive = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => handleNav(item.id)}
+              aria-current={isActive ? 'page' : undefined}
+              className={`flex flex-col items-center justify-center py-1.5 px-1 rounded-lg transition-colors ${
+                isActive
+                  ? 'bg-sage-soft text-sage-dark'
+                  : 'text-umber hover:text-ink'
+              }`}
+            >
+              <Icon
+                className={`w-4.5 h-4.5 ${
+                  item.id === 'focus' && focus.isRunning
+                    ? 'text-clay'
+                    : isActive
+                    ? 'text-sage'
+                    : 'text-umber'
+                }`}
+                strokeWidth={isActive ? 2.2 : 1.8}
+              />
+              <span
+                className={`text-[10px] font-medium mt-0.5 truncate max-w-full ${
+                  item.id === 'focus' && focus.isRunning ? 'font-mono text-clay font-semibold' : ''
+                }`}
+              >
+                {item.shortLabel}
+              </span>
+            </button>
+          );
+        })}
+      </nav>
     </>
   );
 }
