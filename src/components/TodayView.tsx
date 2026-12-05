@@ -6,9 +6,10 @@ import {
   Compass,
   Eye,
   Flame,
+  FolderKanban,
   Mic,
+  Moon,
   Plus,
-  Shield,
   SkipForward,
   Sparkles,
   Sun,
@@ -16,65 +17,65 @@ import {
 } from 'lucide-react';
 import type {
   EnergyLevel,
-  HeroProfile,
-  Quest,
-  QuestTier,
   ShrinkErrorState,
   StuckReason,
+  Task,
+  TaskCategory,
+  UserProfile,
   ViewTab,
 } from '../types';
-import { BossEncounterPanel } from './BossEncounterPanel';
-import { QuestCard } from './QuestCard';
+import { ProjectPanel } from './ProjectPanel';
+import { TaskCard } from './TaskCard';
 import { StuckRescuePopover } from './StuckRescuePopover';
 
 interface TodayViewProps {
-  hero: HeroProfile;
-  dailyQuests: Quest[];
+  profile: UserProfile;
+  dailyTasks: Task[];
   dailyCap: number;
-  activeBoss: Quest | null;
-  activeQuests: Quest[];
-  sideQuestsCount: number;
+  activeProject: Task | null;
+  activeTasks: Task[];
+  laterTasksCount: number;
   hasStarterSamples: boolean;
   shrinkingStepId: string | null;
   shrinkError: ShrinkErrorState | null;
-  onQuickCatch: (title: string) => QuestTier;
+  onQuickCatch: (title: string) => TaskCategory;
   onOpenBrainDump: (autoVoice?: boolean) => void;
   onOpenWindDown: () => void;
   onSetEnergy: (energy: EnergyLevel) => void;
   onToggleBareMinimum: () => void;
-  onToggleStep: (questId: string, stepId: string) => void;
-  onShrinkStep: (questId: string, stepId: string) => void;
-  onStuckRescue: (questId: string, stepId: string, reason: StuckReason) => void;
-  onQuickSprint: (questId: string, stepId: string, minutes: number, modeLabel?: string) => void;
-  onAddStep: (questId: string, label: string, minutes: number) => void;
-  onUpdateQuest: (
-    questId: string,
-    patch: Partial<Pick<Quest, 'title' | 'notes' | 'dueLabel' | 'recurrence' | 'energyLevel'>>
+  onToggleStep: (taskId: string, stepId: string) => void;
+  onShrinkStep: (taskId: string, stepId: string) => void;
+  onStuckRescue: (taskId: string, stepId: string, reason: StuckReason) => void;
+  onQuickSprint: (taskId: string, stepId: string, minutes: number, modeLabel?: string) => void;
+  onAddStep: (taskId: string, label: string, minutes: number) => void;
+  onUpdateTask: (
+    taskId: string,
+    patch: Partial<Pick<Task, 'title' | 'notes' | 'dueLabel' | 'recurrence' | 'energyLevel'>>
   ) => void;
-  onUpdateStep: (questId: string, stepId: string, label: string, minutes: number) => void;
-  onDeleteStep: (questId: string, stepId: string) => void;
-  onMoveStepToTop: (questId: string, stepId: string) => void;
-  onStartFocus: (questId: string, stepId?: string) => void;
-  onChangeTier: (questId: string, newTier: QuestTier) => void;
+  onUpdateStep: (taskId: string, stepId: string, label: string, minutes: number) => void;
+  onDeleteStep: (taskId: string, stepId: string) => void;
+  onMoveStepToTop: (taskId: string, stepId: string) => void;
+  onStartFocus: (taskId: string, stepId?: string) => void;
+  onChangeCategory: (taskId: string, newCategory: TaskCategory) => void;
   onSwapIntoDaily: (promoteId: string, demoteDailyId: string) => void;
-  onDeleteQuest: (questId: string) => void;
+  onDeleteTask: (taskId: string) => void;
   onClearSamples: () => void;
   onNavigate: (tab: ViewTab) => void;
 }
 
 const ENERGY_OPTIONS: { id: EnergyLevel; label: string; hint: string; icon: typeof Sun }[] = [
-  { id: 'low', label: 'Low Fog', hint: 'Tiny 2–5m wins', icon: BatteryLow },
+  { id: 'low', label: 'Low Fog', hint: 'Tiny 2–5m steps', icon: BatteryLow },
   { id: 'steady', label: 'Steady', hint: 'Balanced pace', icon: Sun },
-  { id: 'high', label: 'High Focus', hint: 'Bosses & deep blocks', icon: Flame },
+  { id: 'high', label: 'High Focus', hint: 'Projects & deep work', icon: Flame },
 ];
 
 export function TodayView({
-  hero,
-  dailyQuests,
+  profile,
+  dailyTasks,
   dailyCap,
-  activeBoss,
-  activeQuests,
-  sideQuestsCount,
+  activeProject,
+  activeTasks,
+  laterTasksCount,
   hasStarterSamples,
   shrinkingStepId,
   shrinkError,
@@ -88,19 +89,19 @@ export function TodayView({
   onStuckRescue,
   onQuickSprint,
   onAddStep,
-  onUpdateQuest,
+  onUpdateTask,
   onUpdateStep,
   onDeleteStep,
   onMoveStepToTop,
   onStartFocus,
-  onChangeTier,
+  onChangeCategory,
   onSwapIntoDaily,
-  onDeleteQuest,
+  onDeleteTask,
   onClearSamples,
   onNavigate,
 }: TodayViewProps) {
   const [quickThought, setQuickThought] = useState('');
-  const [quickSavedNotice, setQuickSavedNotice] = useState<{ title: string; tier: QuestTier } | null>(null);
+  const [quickSavedNotice, setQuickSavedNotice] = useState<{ title: string; category: TaskCategory } | null>(null);
   const [oneThingMode, setOneThingMode] = useState(false);
   const [oneThingSkipIndex, setOneThingSkipIndex] = useState(0);
 
@@ -114,41 +115,44 @@ export function TodayView({
     e.preventDefault();
     const cleaned = quickThought.trim();
     if (!cleaned) return;
-    const assignedTier = onQuickCatch(cleaned);
+    const assignedCategory = onQuickCatch(cleaned);
     setQuickThought('');
-    setQuickSavedNotice({ title: cleaned, tier: assignedTier });
+    setQuickSavedNotice({ title: cleaned, category: assignedCategory });
   };
 
-  // Ordered candidate queue for One Thing Mode & Low Fog highlighting
   const oneThingCandidates = useMemo(() => {
-    const list: { quest: Quest; step: Quest['microSteps'][number] }[] = [];
-    const orderedQuests = [...dailyQuests, ...(activeBoss ? [activeBoss] : []), ...activeQuests.filter((q) => q.tier === 'side')];
+    const list: { task: Task; step: Task['microSteps'][number] }[] = [];
+    const orderedTasks = [
+      ...dailyTasks,
+      ...(activeProject ? [activeProject] : []),
+      ...activeTasks.filter((t) => t.category === 'later'),
+    ];
     const seen = new Set<string>();
-    for (const q of orderedQuests) {
-      if (seen.has(q.id)) continue;
-      seen.add(q.id);
-      const next = q.microSteps.find((s) => !s.done);
-      if (next) list.push({ quest: q, step: next });
+    for (const t of orderedTasks) {
+      if (seen.has(t.id)) continue;
+      seen.add(t.id);
+      const next = t.microSteps.find((s) => !s.done);
+      if (next) list.push({ task: t, step: next });
     }
-    if (hero.currentEnergy === 'low') {
+    if (profile.currentEnergy === 'low') {
       list.sort((a, b) => {
-        const aLow = a.quest.energyLevel === 'low' || a.step.minutes <= 4 ? 0 : 1;
-        const bLow = b.quest.energyLevel === 'low' || b.step.minutes <= 4 ? 0 : 1;
+        const aLow = a.task.energyLevel === 'low' || a.step.minutes <= 4 ? 0 : 1;
+        const bLow = b.task.energyLevel === 'low' || b.step.minutes <= 4 ? 0 : 1;
         if (aLow !== bLow) return aLow - bLow;
         return a.step.minutes - b.step.minutes;
       });
     }
     return list;
-  }, [activeBoss, activeQuests, dailyQuests, hero.currentEnergy]);
+  }, [activeProject, activeTasks, dailyTasks, profile.currentEnergy]);
 
   const currentOneThing =
     oneThingCandidates.length > 0
       ? oneThingCandidates[oneThingSkipIndex % oneThingCandidates.length]
       : null;
 
-  const visibleDailyQuests = useMemo(() => {
-    const capped = dailyQuests.slice(0, dailyCap);
-    if (hero.currentEnergy === 'low') {
+  const visibleDailyTasks = useMemo(() => {
+    const capped = dailyTasks.slice(0, dailyCap);
+    if (profile.currentEnergy === 'low') {
       return [...capped].sort((a, b) => {
         const aScore = a.energyLevel === 'low' ? 0 : 1;
         const bScore = b.energyLevel === 'low' ? 0 : 1;
@@ -156,13 +160,13 @@ export function TodayView({
       });
     }
     return capped;
-  }, [dailyQuests, dailyCap, hero.currentEnergy]);
+  }, [dailyTasks, dailyCap, profile.currentEnergy]);
 
-  const openDailySlots = Math.max(0, dailyCap - visibleDailyQuests.length);
-  const lowFogQuickWin = useMemo(() => {
-    if (hero.currentEnergy !== 'low') return null;
+  const openDailySlots = Math.max(0, dailyCap - visibleDailyTasks.length);
+  const lowFogStarter = useMemo(() => {
+    if (profile.currentEnergy !== 'low') return null;
     return oneThingCandidates.find((c) => c.step.minutes <= 5) ?? oneThingCandidates[0] ?? null;
-  }, [hero.currentEnergy, oneThingCandidates]);
+  }, [profile.currentEnergy, oneThingCandidates]);
 
   return (
     <div className="space-y-7">
@@ -171,24 +175,24 @@ export function TodayView({
         <div>
           <p className="text-xs font-medium text-umber">{dateLabel}</p>
           <h1 className="font-display text-3xl sm:text-4xl font-semibold text-ink tracking-tight mt-1">
-            One small step at a time, {hero.name}
+            One small step at a time, {profile.name}
           </h1>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-3 text-xs text-umber tabular-nums">
             <span>
               Daily Priorities{' '}
               <strong className="font-mono text-ink font-semibold">
-                {visibleDailyQuests.length}/{dailyCap}
+                {visibleDailyTasks.length}/{dailyCap}
               </strong>
             </span>
             <span aria-hidden="true">·</span>
             <span>
-              Earned Today{' '}
-              <strong className="font-mono text-ochre font-semibold">+{hero.earnedTodayXp} XP</strong>
+              Steps Done{' '}
+              <strong className="font-mono text-ink font-semibold">{profile.stepsCompletedToday}</strong>
             </span>
             <span aria-hidden="true">·</span>
             <span>
               Focus Time{' '}
-              <strong className="font-mono text-sage font-semibold">{hero.focusMinutesToday} min</strong>
+              <strong className="font-mono text-sage font-semibold">{profile.focusMinutesToday} min</strong>
             </span>
           </div>
         </div>
@@ -213,7 +217,7 @@ export function TodayView({
             onClick={onOpenWindDown}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-paper border border-stone-border text-ink hover:bg-linen transition-colors whitespace-nowrap"
           >
-            <Flame className="w-3.5 h-3.5 text-ochre" />
+            <Moon className="w-3.5 h-3.5 text-sage" />
             <span>Wind-Down</span>
           </button>
 
@@ -242,7 +246,7 @@ export function TodayView({
         <div className="flex flex-wrap items-center gap-1.5">
           {ENERGY_OPTIONS.map((opt) => {
             const Icon = opt.icon;
-            const active = hero.currentEnergy === opt.id;
+            const active = profile.currentEnergy === opt.id;
             return (
               <button
                 key={opt.id}
@@ -262,36 +266,36 @@ export function TodayView({
             );
           })}
 
-          {hero.currentEnergy === 'low' && (
+          {profile.currentEnergy === 'low' && (
             <button
               type="button"
               onClick={onToggleBareMinimum}
-              aria-pressed={hero.bareMinimumMode}
+              aria-pressed={profile.bareMinimumMode}
               className={`ml-1 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${
-                hero.bareMinimumMode
+                profile.bareMinimumMode
                   ? 'bg-ochre-soft border-ochre/40 text-ochre font-semibold'
                   : 'border-stone-border text-umber hover:text-ink'
               }`}
             >
-              <span>{hero.bareMinimumMode ? 'Bare Minimum: 1 Priority' : 'Switch to 1 Priority'}</span>
+              <span>{profile.bareMinimumMode ? 'Bare Minimum: 1 Priority' : 'Switch to 1 Priority'}</span>
             </button>
           )}
         </div>
       </section>
 
       {/* Low Fog Gentle Recommendation Banner */}
-      {hero.currentEnergy === 'low' && !oneThingMode && lowFogQuickWin && (
+      {profile.currentEnergy === 'low' && !oneThingMode && lowFogStarter && (
         <div className="bg-sage-soft/75 border border-sage/25 rounded-xl px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="text-xs text-sage-dark leading-relaxed">
-            <strong className="font-semibold">Low-Fog friendly first win:</strong>{' '}
+            <strong className="font-semibold">Low-Fog friendly first step:</strong>{' '}
             <span>
-              “{lowFogQuickWin.step.label}” ({lowFogQuickWin.step.minutes}m) from{' '}
-              <em>{lowFogQuickWin.quest.title}</em>
+              “{lowFogStarter.step.label}” ({lowFogStarter.step.minutes}m) from{' '}
+              <em>{lowFogStarter.task.title}</em>
             </span>
           </div>
           <button
             type="button"
-            onClick={() => onQuickSprint(lowFogQuickWin.quest.id, lowFogQuickWin.step.id, 5)}
+            onClick={() => onQuickSprint(lowFogStarter.task.id, lowFogStarter.step.id, 5)}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-sage text-white hover:bg-sage-dark transition-colors whitespace-nowrap self-start sm:self-center shrink-0"
           >
             <Timer className="w-3.5 h-3.5" />
@@ -313,13 +317,13 @@ export function TodayView({
                   Only worry about this one tiny step
                 </p>
                 <p className="text-xs text-umber">
-                  From: <strong className="text-ink font-medium">{currentOneThing.quest.title}</strong>
+                  From: <strong className="text-ink font-medium">{currentOneThing.task.title}</strong>
                 </p>
                 <h2 className="font-display text-2xl sm:text-3xl font-semibold text-ink leading-snug pt-2">
                   {currentOneThing.step.label}
                 </h2>
                 <p className="text-sm font-mono tabular-nums text-umber">
-                  Estimated {currentOneThing.step.minutes} min · +15 XP
+                  Estimated {currentOneThing.step.minutes} min
                 </p>
               </div>
 
@@ -328,7 +332,7 @@ export function TodayView({
                   type="button"
                   onClick={() =>
                     onQuickSprint(
-                      currentOneThing.quest.id,
+                      currentOneThing.task.id,
                       currentOneThing.step.id,
                       Math.min(15, Math.max(5, currentOneThing.step.minutes))
                     )
@@ -341,17 +345,17 @@ export function TodayView({
 
                 <button
                   type="button"
-                  onClick={() => onToggleStep(currentOneThing.quest.id, currentOneThing.step.id)}
+                  onClick={() => onToggleStep(currentOneThing.task.id, currentOneThing.step.id)}
                   className="inline-flex items-center gap-2 px-5 py-3 rounded-xl text-sm font-semibold bg-ink text-paper hover:bg-ink/90 transition-colors"
                 >
                   <Check className="w-4 h-4" />
-                  <span>Mark Done (+15 XP)</span>
+                  <span>Mark Done</span>
                 </button>
               </div>
 
               <div className="flex flex-wrap items-center justify-center gap-3 pt-4 border-t border-stone-border/70">
                 <StuckRescuePopover
-                  questId={currentOneThing.quest.id}
+                  taskId={currentOneThing.task.id}
                   stepId={currentOneThing.step.id}
                   isBusy={shrinkingStepId !== null}
                   accent="sage"
@@ -372,7 +376,7 @@ export function TodayView({
                 )}
               </div>
 
-              {shrinkError && shrinkError.questId === currentOneThing.quest.id && (
+              {shrinkError && shrinkError.taskId === currentOneThing.task.id && (
                 <p className="text-xs text-clay font-medium" role="alert">
                   {shrinkError.message}
                 </p>
@@ -381,10 +385,10 @@ export function TodayView({
           ) : (
             <div className="space-y-4 py-4">
               <h2 className="font-display text-2xl font-semibold text-ink">
-                Every active step is clear!
+                Every active step is clear
               </h2>
               <p className="text-sm text-umber max-w-md mx-auto">
-                Take a breath, run a Campfire Wind-Down, or capture a new thought with AI Brain Dump.
+                Take a breath, run Evening Wind-Down, or capture a new thought with AI Brain Dump.
               </p>
               <button
                 type="button"
@@ -452,18 +456,18 @@ export function TodayView({
               >
                 <span>
                   Saved “<strong>{quickSavedNotice.title}</strong>” to{' '}
-                  {quickSavedNotice.tier === 'daily'
+                  {quickSavedNotice.category === 'daily'
                     ? 'Today’s Priorities'
-                    : `Side Quests (Today’s ${dailyCap}/${dailyCap} slots are full)`}.
+                    : `Later (Today’s ${dailyCap}/${dailyCap} slots are full)`}.
                 </span>
                 <div className="flex items-center gap-3">
-                  {quickSavedNotice.tier === 'side' && (
+                  {quickSavedNotice.category === 'later' && (
                     <button
                       type="button"
-                      onClick={() => onNavigate('quests')}
+                      onClick={() => onNavigate('tasks')}
                       className="font-semibold underline underline-offset-2"
                     >
-                      View in Quest Log
+                      View in All Tasks
                     </button>
                   )}
                   <button
@@ -478,10 +482,10 @@ export function TodayView({
             )}
           </section>
 
-          {/* Active Boss Encounter */}
-          {activeBoss ? (
-            <BossEncounterPanel
-              boss={activeBoss}
+          {/* Active Big Project */}
+          {activeProject ? (
+            <ProjectPanel
+              project={activeProject}
               shrinkingStepId={shrinkingStepId}
               shrinkError={shrinkError}
               onToggleStep={onToggleStep}
@@ -489,33 +493,33 @@ export function TodayView({
               onStuckRescue={onStuckRescue}
               onQuickSprint={onQuickSprint}
               onAddStep={onAddStep}
-              onUpdateQuest={onUpdateQuest}
+              onUpdateTask={onUpdateTask}
               onUpdateStep={onUpdateStep}
               onDeleteStep={onDeleteStep}
               onMoveStepToTop={onMoveStepToTop}
-              onChangeTier={onChangeTier}
-              onDeleteQuest={onDeleteQuest}
+              onChangeCategory={onChangeCategory}
+              onDeleteTask={onDeleteTask}
               onStartFocus={onStartFocus}
             />
           ) : (
             <section className="bg-paper border border-stone-border rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="flex items-start gap-3.5">
                 <div className="w-10 h-10 rounded-lg bg-clay-soft text-clay flex items-center justify-center shrink-0">
-                  <Shield className="w-5 h-5" />
+                  <FolderKanban className="w-5 h-5" />
                 </div>
                 <div>
-                  <h2 className="font-display text-lg font-semibold text-ink">No Active Boss Battle</h2>
+                  <h2 className="font-display text-lg font-semibold text-ink">No Active Big Project</h2>
                   <p className="text-sm text-umber mt-0.5">
-                    Turn one dreaded, multi-step project into a Boss Battle to chip down its HP one tiny step at a time.
+                    Break one dreaded, multi-step project into tiny 5-minute steps so it feels manageable.
                   </p>
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => onNavigate('bosses')}
+                onClick={() => onNavigate('projects')}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold border border-stone-strong text-ink hover:bg-linen transition-colors whitespace-nowrap self-start sm:self-center shrink-0"
               >
-                <span>Add a Boss</span>
+                <span>Add a Project</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </section>
@@ -526,34 +530,34 @@ export function TodayView({
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <div>
                 <h2 id="daily-priorities-heading" className="font-display text-2xl font-semibold text-ink">
-                  {hero.bareMinimumMode ? 'Bare Minimum Priority (1/1)' : 'Today’s Top 3 Priorities'}
+                  {profile.bareMinimumMode ? 'Bare Minimum Priority (1/1)' : 'Today’s Top 3 Priorities'}
                 </h2>
                 <p className="text-sm text-umber mt-0.5">
-                  {hero.bareMinimumMode
+                  {profile.bareMinimumMode
                     ? 'Low-Fog mode active—just focus on one gentle anchor today.'
-                    : 'Capped at three so your list stays readable and calm. Everything else waits safely in your Quest Log.'}
+                    : 'Capped at three so your list stays readable and calm. Everything else waits safely in All Tasks.'}
                 </p>
               </div>
 
-              {sideQuestsCount > 0 && (
+              {laterTasksCount > 0 && (
                 <button
                   type="button"
-                  onClick={() => onNavigate('quests')}
+                  onClick={() => onNavigate('tasks')}
                   className="inline-flex items-center gap-1 text-xs font-medium text-sage hover:text-sage-dark whitespace-nowrap"
                 >
-                  <span>Browse {sideQuestsCount} Side {sideQuestsCount === 1 ? 'Quest' : 'Quests'}</span>
+                  <span>Browse {laterTasksCount} Saved for Later</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
 
-            {visibleDailyQuests.length === 0 ? (
+            {visibleDailyTasks.length === 0 ? (
               <div className="bg-paper border border-stone-border rounded-xl p-8 text-center">
                 <h3 className="font-display text-xl font-semibold text-ink">
-                  Your Today board is clear
+                  Your Today list is clear
                 </h3>
                 <p className="text-sm text-umber mt-1.5 max-w-md mx-auto">
-                  Unload what is on your mind with an AI Brain Dump, or promote quests from your Quest Log.
+                  Unload what is on your mind with an AI Brain Dump, or move tasks from All Tasks into Today.
                 </p>
                 <div className="flex flex-wrap items-center justify-center gap-3 mt-5">
                   <button
@@ -564,24 +568,24 @@ export function TodayView({
                     <Sparkles className="w-4 h-4" />
                     <span>Open Brain Dump</span>
                   </button>
-                  {sideQuestsCount > 0 && (
+                  {laterTasksCount > 0 && (
                     <button
                       type="button"
-                      onClick={() => onNavigate('quests')}
+                      onClick={() => onNavigate('tasks')}
                       className="px-4 py-2.5 rounded-lg text-sm font-medium border border-stone-strong text-ink hover:bg-linen transition-colors"
                     >
-                      Pick from Side Quests
+                      Pick from Later
                     </button>
                   )}
                 </div>
               </div>
             ) : (
               <div className="space-y-4">
-                {visibleDailyQuests.map((quest) => (
-                  <QuestCard
-                    key={quest.id}
-                    quest={quest}
-                    dailyQuests={visibleDailyQuests}
+                {visibleDailyTasks.map((task) => (
+                  <TaskCard
+                    key={task.id}
+                    task={task}
+                    dailyTasks={visibleDailyTasks}
                     dailyCap={dailyCap}
                     shrinkingStepId={shrinkingStepId}
                     shrinkError={shrinkError}
@@ -590,21 +594,21 @@ export function TodayView({
                     onStuckRescue={onStuckRescue}
                     onQuickSprint={onQuickSprint}
                     onAddStep={onAddStep}
-                    onUpdateQuest={onUpdateQuest}
+                    onUpdateTask={onUpdateTask}
                     onUpdateStep={onUpdateStep}
                     onDeleteStep={onDeleteStep}
                     onMoveStepToTop={onMoveStepToTop}
                     onStartFocus={onStartFocus}
-                    onChangeTier={onChangeTier}
+                    onChangeCategory={onChangeCategory}
                     onSwapIntoDaily={onSwapIntoDaily}
-                    onDeleteQuest={onDeleteQuest}
+                    onDeleteTask={onDeleteTask}
                   />
                 ))}
 
-                {dailyQuests.length > dailyCap && (
+                {dailyTasks.length > dailyCap && (
                   <p className="text-xs text-umber px-1">
-                    {dailyQuests.length - dailyCap} additional daily{' '}
-                    {dailyQuests.length - dailyCap === 1 ? 'quest is' : 'quests are'} tucked away while Bare Minimum Mode is on.
+                    {dailyTasks.length - dailyCap} additional daily{' '}
+                    {dailyTasks.length - dailyCap === 1 ? 'task is' : 'tasks are'} tucked away while Bare Minimum Mode is on.
                   </p>
                 )}
 
@@ -621,13 +625,13 @@ export function TodayView({
                       >
                         Fill via Brain Dump
                       </button>
-                      {sideQuestsCount > 0 && (
+                      {laterTasksCount > 0 && (
                         <button
                           type="button"
-                          onClick={() => onNavigate('quests')}
+                          onClick={() => onNavigate('tasks')}
                           className="font-medium text-ink hover:underline"
                         >
-                          Promote a Side Quest
+                          Promote from Later
                         </button>
                       )}
                     </div>

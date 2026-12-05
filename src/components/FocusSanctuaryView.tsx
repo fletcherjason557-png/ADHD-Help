@@ -18,18 +18,17 @@ import type {
   AmbientSound,
   ChimeStyle,
   FocusState,
-  Quest,
   ShrinkErrorState,
   StuckReason,
+  Task,
 } from '../types';
 import { playSoftChime } from '../lib/audio';
 import { StuckRescuePopover } from './StuckRescuePopover';
 
 interface FocusSanctuaryViewProps {
   focus: FocusState;
-  activeQuests: Quest[];
-  dopamineMenu: string[];
-  sprintXpBonus: number;
+  activeTasks: Task[];
+  breakMenu: string[];
   chimeStyle: ChimeStyle;
   halfwayChime: boolean;
   ambientSound: AmbientSound;
@@ -43,11 +42,11 @@ interface FocusSanctuaryViewProps {
   onStartBreak: (minutes: number, activity: string) => void;
   onEndBreak: () => void;
   onToggleZenMode: () => void;
-  onSelectQuestStep: (questId: string, stepId?: string) => void;
-  onCompleteCurrentStep: (questId: string, stepId: string, actualMinutes?: number) => void;
-  onShrinkStep: (questId: string, stepId: string) => void;
-  onStuckRescue: (questId: string, stepId: string, reason: StuckReason) => void;
-  onQuickSprint: (questId: string, stepId: string, minutes: number, modeLabel?: string) => void;
+  onSelectTaskStep: (taskId: string, stepId?: string) => void;
+  onCompleteCurrentStep: (taskId: string, stepId: string, actualMinutes?: number) => void;
+  onShrinkStep: (taskId: string, stepId: string) => void;
+  onStuckRescue: (taskId: string, stepId: string, reason: StuckReason) => void;
+  onQuickSprint: (taskId: string, stepId: string, minutes: number, modeLabel?: string) => void;
   onParkDistraction: (thought: string) => void;
   onToggleHalfwayChime: () => void;
   onChangeChimeStyle: (style: ChimeStyle) => void;
@@ -58,7 +57,7 @@ interface FocusSanctuaryViewProps {
 const PRESETS = [
   { minutes: 2, label: '2m', hint: 'Tiny' },
   { minutes: 5, label: '5m', hint: 'Just Start' },
-  { minutes: 15, label: '15m', hint: 'Sprint' },
+  { minutes: 15, label: '15m', hint: 'Short' },
   { minutes: 25, label: '25m', hint: 'Focus' },
   { minutes: 45, label: '45m', hint: 'Deep' },
 ];
@@ -68,14 +67,13 @@ const AMBIENT_OPTIONS: { id: AmbientSound; label: string }[] = [
   { id: 'brown', label: 'Brown Noise' },
   { id: 'pink', label: 'Pink Noise' },
   { id: 'rain', label: 'Soft Rain' },
-  { id: 'campfire', label: 'Campfire' },
+  { id: 'campfire', label: 'Fireplace' },
 ];
 
 export function FocusSanctuaryView({
   focus,
-  activeQuests,
-  dopamineMenu,
-  sprintXpBonus,
+  activeTasks,
+  breakMenu,
   chimeStyle,
   halfwayChime,
   ambientSound,
@@ -89,7 +87,7 @@ export function FocusSanctuaryView({
   onStartBreak,
   onEndBreak,
   onToggleZenMode,
-  onSelectQuestStep,
+  onSelectTaskStep,
   onCompleteCurrentStep,
   onShrinkStep,
   onStuckRescue,
@@ -104,15 +102,15 @@ export function FocusSanctuaryView({
   const [distractionText, setDistractionText] = useState('');
   const [parkedConfirm, setParkedConfirm] = useState<string | null>(null);
   const [selectedBreakActivity, setSelectedBreakActivity] = useState(
-    dopamineMenu[0] ?? 'Drink a glass of water & stretch'
+    breakMenu[0] ?? 'Drink a glass of water & stretch'
   );
 
-  const selectedQuest =
-    activeQuests.find((q) => q.id === focus.activeQuestId) ?? activeQuests[0] ?? null;
+  const selectedTask =
+    activeTasks.find((t) => t.id === focus.activeTaskId) ?? activeTasks[0] ?? null;
 
   const selectedStep =
-    selectedQuest?.microSteps.find((s) => s.id === focus.activeStepId && !s.done) ??
-    selectedQuest?.microSteps.find((s) => !s.done) ??
+    selectedTask?.microSteps.find((s) => s.id === focus.activeStepId && !s.done) ??
+    selectedTask?.microSteps.find((s) => !s.done) ??
     null;
 
   const mins = Math.floor(focus.remainingSeconds / 60);
@@ -150,7 +148,7 @@ export function FocusSanctuaryView({
   };
 
   const anchorShrinkError =
-    selectedQuest && shrinkError && shrinkError.questId === selectedQuest.id
+    selectedTask && shrinkError && shrinkError.taskId === selectedTask.id
       ? shrinkError.message
       : null;
 
@@ -160,17 +158,12 @@ export function FocusSanctuaryView({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-stone-border">
         <div>
           <h1 className="font-display text-3xl font-semibold text-ink tracking-tight">
-            {isBreak ? 'Guided Break Ritual' : 'Visual Focus Countdown'}
+            {isBreak ? 'Guided Break' : 'Visual Focus Timer'}
           </h1>
           <p className="text-sm text-umber mt-1 max-w-xl">
             {isBreak
               ? 'Step away cleanly—a soft chime will call you back before doomscrolling can sneak in.'
-              : (
-                <>
-                  Make passing time visible and gentle. Finish a sprint to earn a{' '}
-                  <span className="font-mono text-ochre font-medium">+{sprintXpBonus} XP</span> focus bonus.
-                </>
-              )}
+              : 'Make passing time visible and calm with a visual countdown ring, gentle chimes, and optional background soundscapes.'}
           </p>
         </div>
 
@@ -243,7 +236,7 @@ export function FocusSanctuaryView({
           ) : (
             <div className="mb-6 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-ochre-soft text-ochre text-xs font-semibold">
               <Coffee className="w-3.5 h-3.5" />
-              <span>Break Ritual · {focus.activeBreakActivity || selectedBreakActivity}</span>
+              <span>Break Reset · {focus.activeBreakActivity || selectedBreakActivity}</span>
             </div>
           )}
 
@@ -291,7 +284,7 @@ export function FocusSanctuaryView({
                 {focus.remainingSeconds === 0
                   ? isBreak
                     ? 'Break complete'
-                    : 'Sprint complete'
+                    : 'Session complete'
                   : focus.isRunning
                   ? isBreak
                     ? 'Recharging calmly'
@@ -372,20 +365,20 @@ export function FocusSanctuaryView({
             )}
           </div>
 
-          {/* Post-Sprint Guided Break & Dopamine Menu Card */}
+          {/* Post-Session Guided Break & Break Reset Menu Card */}
           {!isBreak && focus.remainingSeconds === 0 && (
             <div className="w-full mt-7 pt-6 border-t border-stone-border text-left space-y-3">
               <div className="flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-ochre" />
+                <Sparkles className="w-4 h-4 text-sage" />
                 <h2 className="font-display text-base font-semibold text-ink">
-                  Sprint finished! Take a bounded Dopamine Break?
+                  Focus block finished. Take a bounded break?
                 </h2>
               </div>
               <p className="text-xs text-umber">
-                Pick one quick reset so your break feels good and brings you back gently:
+                Pick one quick reset so your break feels restorative and brings you back gently:
               </p>
               <div className="flex flex-wrap gap-1.5">
-                {dopamineMenu.map((item) => {
+                {breakMenu.map((item) => {
                   const chosen = selectedBreakActivity === item;
                   return (
                     <button
@@ -427,38 +420,38 @@ export function FocusSanctuaryView({
 
         {/* Right Column: Single-Task Anchor, Distraction Parking Lot & Audio/Ambient Controls */}
         <div className="lg:col-span-5 space-y-5">
-          {/* Active Quest & Single Micro-Step Anchor */}
+          {/* Active Task & Single Micro-Step Anchor */}
           <section className="bg-paper border border-stone-border rounded-xl p-5 sm:p-6 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h2 className="font-display text-lg font-semibold text-ink">Current Anchor</h2>
               <span className="text-xs text-umber">Single-step view</span>
             </div>
 
-            {activeQuests.length === 0 ? (
+            {activeTasks.length === 0 ? (
               <p className="text-sm text-umber">
-                No active quests right now. You can still run an open focus sprint, or add a quest from Today.
+                No active tasks right now. You can still run an open focus timer, or add a task from Today.
               </p>
             ) : (
               <>
                 <div>
-                  <label htmlFor="focus-quest-select" className="block text-xs font-medium text-umber mb-1.5">
-                    Focusing on quest
+                  <label htmlFor="focus-task-select" className="block text-xs font-medium text-umber mb-1.5">
+                    Focusing on task
                   </label>
                   <select
-                    id="focus-quest-select"
-                    value={selectedQuest?.id ?? ''}
-                    onChange={(e) => onSelectQuestStep(e.target.value)}
+                    id="focus-task-select"
+                    value={selectedTask?.id ?? ''}
+                    onChange={(e) => onSelectTaskStep(e.target.value)}
                     className="w-full px-3 py-2.5 text-sm bg-cream border border-stone-border rounded-lg text-ink"
                   >
-                    {activeQuests.map((q) => (
-                      <option key={q.id} value={q.id}>
-                        {q.title}
+                    {activeTasks.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.title}
                       </option>
                     ))}
                   </select>
                 </div>
 
-                {selectedQuest && selectedStep ? (
+                {selectedTask && selectedStep ? (
                   <div className="pt-3 border-t border-stone-border space-y-3">
                     <div>
                       <p className="text-xs font-medium text-umber">Only worry about this one step:</p>
@@ -476,7 +469,7 @@ export function FocusSanctuaryView({
                         type="button"
                         onClick={() =>
                           onCompleteCurrentStep(
-                            selectedQuest.id,
+                            selectedTask.id,
                             selectedStep.id,
                             focus.elapsedFocusSeconds >= 45
                               ? Math.max(1, Math.round(focus.elapsedFocusSeconds / 60))
@@ -486,11 +479,11 @@ export function FocusSanctuaryView({
                         className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs font-semibold bg-sage-soft text-sage-dark hover:bg-sage hover:text-white transition-colors duration-150 whitespace-nowrap"
                       >
                         <Check className="w-4 h-4" />
-                        <span>Complete Step (+15 XP)</span>
+                        <span>Complete Step</span>
                       </button>
 
                       <StuckRescuePopover
-                        questId={selectedQuest.id}
+                        taskId={selectedTask.id}
                         stepId={selectedStep.id}
                         isBusy={shrinkingStepId !== null}
                         accent="sage"
@@ -508,7 +501,7 @@ export function FocusSanctuaryView({
                   </div>
                 ) : (
                   <p className="text-sm text-sage-dark font-medium pt-2">
-                    Every micro-step on this quest is complete. Pick another quest above to keep rolling.
+                    Every micro-step on this task is complete. Pick another task above when ready.
                   </p>
                 )}
               </>
@@ -521,7 +514,7 @@ export function FocusSanctuaryView({
               Distraction Parking Lot
             </h2>
             <p className="text-xs text-umber">
-              Pop-up thought mid-sprint? Drop it here so it saves to Side Quests without breaking your flow.
+              Pop-up thought mid-session? Drop it here so it saves to Later without breaking your flow.
             </p>
             <form onSubmit={handleParkSubmit} className="flex items-center gap-2">
               <input
@@ -542,7 +535,7 @@ export function FocusSanctuaryView({
             </form>
             {parkedConfirm && (
               <p className="text-xs text-sage-dark font-medium" role="status">
-                Parked “{parkedConfirm}” safely in Side Quests.
+                Parked “{parkedConfirm}” safely in Later.
               </p>
             )}
           </section>
@@ -550,7 +543,7 @@ export function FocusSanctuaryView({
           {/* Ambient Soundscapes + Soft Chime Controls */}
           <section className="bg-paper border border-stone-border rounded-xl p-5 sm:p-6 space-y-4">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="font-display text-lg font-semibold text-ink">Focus Soundscapes & Cues</h2>
+              <h2 className="font-display text-lg font-semibold text-ink">Soundscapes & Audio Cues</h2>
               {chimeStyle === 'mute' && ambientSound === 'off' ? (
                 <VolumeX className="w-4 h-4 text-umber" />
               ) : (

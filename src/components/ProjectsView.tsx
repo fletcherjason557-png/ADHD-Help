@@ -1,29 +1,36 @@
 import { useState } from 'react';
-import { CheckCircle2, Plus, Shield } from 'lucide-react';
-import type { EnergyLevel, Quest, QuestTier, RecurrenceRule, ShrinkErrorState, StuckReason } from '../types';
-import { BossEncounterPanel } from './BossEncounterPanel';
+import { CheckCircle2, FolderKanban, Plus } from 'lucide-react';
+import type {
+  EnergyLevel,
+  RecurrenceRule,
+  ShrinkErrorState,
+  StuckReason,
+  Task,
+  TaskCategory,
+} from '../types';
+import { ProjectPanel } from './ProjectPanel';
 
-interface BossBattlesViewProps {
-  activeBosses: Quest[];
-  defeatedBosses: Quest[];
+interface ProjectsViewProps {
+  activeProjects: Task[];
+  completedProjects: Task[];
   shrinkingStepId: string | null;
   shrinkError: ShrinkErrorState | null;
-  onToggleStep: (questId: string, stepId: string) => void;
-  onShrinkStep: (questId: string, stepId: string) => void;
-  onStuckRescue: (questId: string, stepId: string, reason: StuckReason) => void;
-  onQuickSprint: (questId: string, stepId: string, minutes: number, modeLabel?: string) => void;
-  onAddStep: (questId: string, label: string, minutes: number) => void;
-  onUpdateQuest: (
-    questId: string,
-    patch: Partial<Pick<Quest, 'title' | 'notes' | 'dueLabel' | 'recurrence' | 'energyLevel'>>
+  onToggleStep: (taskId: string, stepId: string) => void;
+  onShrinkStep: (taskId: string, stepId: string) => void;
+  onStuckRescue: (taskId: string, stepId: string, reason: StuckReason) => void;
+  onQuickSprint: (taskId: string, stepId: string, minutes: number, modeLabel?: string) => void;
+  onAddStep: (taskId: string, label: string, minutes: number) => void;
+  onUpdateTask: (
+    taskId: string,
+    patch: Partial<Pick<Task, 'title' | 'notes' | 'dueLabel' | 'recurrence' | 'energyLevel'>>
   ) => void;
-  onUpdateStep: (questId: string, stepId: string, label: string, minutes: number) => void;
-  onDeleteStep: (questId: string, stepId: string) => void;
-  onMoveStepToTop: (questId: string, stepId: string) => void;
-  onChangeTier: (questId: string, newTier: QuestTier) => void;
-  onDeleteQuest: (questId: string) => void;
-  onStartFocus: (questId: string, stepId?: string) => void;
-  onCreateBoss: (
+  onUpdateStep: (taskId: string, stepId: string, label: string, minutes: number) => void;
+  onDeleteStep: (taskId: string, stepId: string) => void;
+  onMoveStepToTop: (taskId: string, stepId: string) => void;
+  onChangeCategory: (taskId: string, newCategory: TaskCategory) => void;
+  onDeleteTask: (taskId: string) => void;
+  onStartFocus: (taskId: string, stepId?: string) => void;
+  onCreateProject: (
     title: string,
     notes: string,
     steps: string[],
@@ -31,9 +38,9 @@ interface BossBattlesViewProps {
   ) => void;
 }
 
-export function BossBattlesView({
-  activeBosses,
-  defeatedBosses,
+export function ProjectsView({
+  activeProjects,
+  completedProjects,
   shrinkingStepId,
   shrinkError,
   onToggleStep,
@@ -41,15 +48,15 @@ export function BossBattlesView({
   onStuckRescue,
   onQuickSprint,
   onAddStep,
-  onUpdateQuest,
+  onUpdateTask,
   onUpdateStep,
   onDeleteStep,
   onMoveStepToTop,
-  onChangeTier,
-  onDeleteQuest,
+  onChangeCategory,
+  onDeleteTask,
   onStartFocus,
-  onCreateBoss,
-}: BossBattlesViewProps) {
+  onCreateProject,
+}: ProjectsViewProps) {
   const [showForm, setShowForm] = useState(false);
   const [title, setTitle] = useState('');
   const [notes, setNotes] = useState('');
@@ -67,7 +74,7 @@ export function BossBattlesView({
       .map((line) => line.trim())
       .filter((line) => line.length > 0);
 
-    onCreateBoss(
+    onCreateProject(
       cleanedTitle,
       notes.trim(),
       steps.length > 0
@@ -94,10 +101,10 @@ export function BossBattlesView({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-stone-border">
         <div>
           <h1 className="font-display text-3xl font-semibold text-ink tracking-tight">
-            Boss Battles
+            Big Projects
           </h1>
           <p className="text-sm text-umber mt-1 max-w-xl">
-            Big, dreaded, or avoided tasks live here. Every micro-step you check off deals real damage until the Boss falls.
+            Big, dreaded, or avoided multi-step tasks live here so you can chip through them one 5-minute step at a time.
           </p>
         </div>
 
@@ -107,27 +114,27 @@ export function BossBattlesView({
           className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg text-xs font-semibold bg-clay text-white hover:bg-clay-dark transition-colors whitespace-nowrap self-start sm:self-end shrink-0"
         >
           <Plus className="w-4 h-4" />
-          <span>{showForm ? 'Close Form' : 'New Boss Battle'}</span>
+          <span>{showForm ? 'Close Form' : 'New Big Project'}</span>
         </button>
       </div>
 
-      {/* Create Boss Form */}
+      {/* Create Project Form */}
       {showForm && (
         <form
           onSubmit={handleSubmit}
           className="bg-paper border border-stone-border rounded-xl p-5 sm:p-6 space-y-4"
         >
           <h2 className="font-display text-lg font-semibold text-ink">
-            Create a Boss Battle
+            Break Down a Big Project
           </h2>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label htmlFor="boss-title" className="block text-xs font-medium text-umber mb-1.5">
-                What dreaded task are you facing?
+              <label htmlFor="project-title" className="block text-xs font-medium text-umber mb-1.5">
+                What big or avoided task are you facing?
               </label>
               <input
-                id="boss-title"
+                id="project-title"
                 type="text"
                 required
                 value={title}
@@ -138,15 +145,15 @@ export function BossBattlesView({
             </div>
 
             <div>
-              <label htmlFor="boss-notes" className="block text-xs font-medium text-umber mb-1.5">
+              <label htmlFor="project-notes" className="block text-xs font-medium text-umber mb-1.5">
                 Gentle reminder (optional)
               </label>
               <input
-                id="boss-notes"
+                id="project-notes"
                 type="text"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder="e.g., Messy progress still counts as damage"
+                placeholder="e.g., Messy progress still moves this forward"
                 className="w-full px-3.5 py-2.5 text-sm bg-cream border border-stone-border rounded-lg text-ink"
               />
             </div>
@@ -154,11 +161,11 @@ export function BossBattlesView({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label htmlFor="boss-due" className="block text-xs font-medium text-umber mb-1.5">
+              <label htmlFor="project-due" className="block text-xs font-medium text-umber mb-1.5">
                 Gentle target date (optional)
               </label>
               <input
-                id="boss-due"
+                id="project-due"
                 type="text"
                 value={dueLabel}
                 onChange={(e) => setDueLabel(e.target.value)}
@@ -168,28 +175,28 @@ export function BossBattlesView({
             </div>
 
             <div>
-              <label htmlFor="boss-recurrence" className="block text-xs font-medium text-umber mb-1.5">
+              <label htmlFor="project-recurrence" className="block text-xs font-medium text-umber mb-1.5">
                 Recurrence
               </label>
               <select
-                id="boss-recurrence"
+                id="project-recurrence"
                 value={recurrence}
                 onChange={(e) => setRecurrence(e.target.value as RecurrenceRule)}
-                className="w-full px-3 py-2.5 text-sm bg-cream border border-stone-border rounded-lg text-ink"
+                className="w-full px-3.5 py-2.5 text-sm bg-cream border border-stone-border rounded-lg text-ink"
               >
-                <option value="none">One-time Boss</option>
-                <option value="weekly">Weekly Boss (auto-resets)</option>
-                <option value="daily">Daily Boss</option>
+                <option value="none">One-time project</option>
+                <option value="weekly">Weekly (auto-resets)</option>
+                <option value="daily">Daily</option>
               </select>
             </div>
           </div>
 
           <div>
-            <label htmlFor="boss-steps" className="block text-xs font-medium text-umber mb-1.5">
-              Micro-step strikes (one per line)
+            <label htmlFor="project-steps" className="block text-xs font-medium text-umber mb-1.5">
+              Micro-steps (one per line)
             </label>
             <textarea
-              id="boss-steps"
+              id="project-steps"
               rows={4}
               value={stepsRaw}
               onChange={(e) => setStepsRaw(e.target.value)}
@@ -210,27 +217,27 @@ export function BossBattlesView({
               type="submit"
               className="px-4 py-2.5 rounded-lg text-xs font-semibold bg-clay text-white hover:bg-clay-dark transition-colors"
             >
-              Start Boss Battle (+250 XP)
+              Save Project
             </button>
           </div>
         </form>
       )}
 
-      {/* Active Bosses */}
-      {activeBosses.length === 0 ? (
+      {/* Active Projects */}
+      {activeProjects.length === 0 ? (
         <div className="bg-paper border border-stone-border rounded-xl p-10 text-center">
-          <Shield className="w-8 h-8 text-clay/70 mx-auto mb-3" strokeWidth={1.7} />
-          <h2 className="font-display text-xl font-semibold text-ink">All Bosses Defeated</h2>
+          <FolderKanban className="w-8 h-8 text-clay/70 mx-auto mb-3" strokeWidth={1.7} />
+          <h2 className="font-display text-xl font-semibold text-ink">No Active Big Projects</h2>
           <p className="text-sm text-umber mt-1 max-w-md mx-auto">
-            Whenever a big intimidating task shows up, add it here (or run an AI Brain Dump) to break its armor into 5-minute strikes.
+            Whenever a big intimidating task shows up, add it here (or run an AI Brain Dump) to break it into 5-minute steps.
           </p>
         </div>
       ) : (
         <div className="space-y-6">
-          {activeBosses.map((boss) => (
-            <BossEncounterPanel
-              key={boss.id}
-              boss={boss}
+          {activeProjects.map((project) => (
+            <ProjectPanel
+              key={project.id}
+              project={project}
               shrinkingStepId={shrinkingStepId}
               shrinkError={shrinkError}
               onToggleStep={onToggleStep}
@@ -238,33 +245,33 @@ export function BossBattlesView({
               onStuckRescue={onStuckRescue}
               onQuickSprint={onQuickSprint}
               onAddStep={onAddStep}
-              onUpdateQuest={onUpdateQuest}
+              onUpdateTask={onUpdateTask}
               onUpdateStep={onUpdateStep}
               onDeleteStep={onDeleteStep}
               onMoveStepToTop={onMoveStepToTop}
-              onChangeTier={onChangeTier}
-              onDeleteQuest={onDeleteQuest}
+              onChangeCategory={onChangeCategory}
+              onDeleteTask={onDeleteTask}
               onStartFocus={onStartFocus}
             />
           ))}
         </div>
       )}
 
-      {/* Trophy Hall of Defeated Bosses */}
-      {defeatedBosses.length > 0 && (
+      {/* Completed Projects Archive */}
+      {completedProjects.length > 0 && (
         <section className="space-y-3 pt-4 border-t border-stone-border">
           <h2 className="font-display text-xl font-semibold text-ink">
-            Defeated Bosses ({defeatedBosses.length})
+            Completed Projects ({completedProjects.length})
           </h2>
           <div className="bg-paper border border-stone-border rounded-xl divide-y divide-stone-border/70">
-            {defeatedBosses.map((boss) => (
-              <div key={boss.id} className="px-5 py-3.5 flex items-center justify-between gap-4">
+            {completedProjects.map((project) => (
+              <div key={project.id} className="px-5 py-3.5 flex items-center justify-between gap-4">
                 <div className="flex items-center gap-3 min-w-0">
                   <CheckCircle2 className="w-4 h-4 text-sage shrink-0" />
-                  <span className="text-sm font-medium text-ink truncate">{boss.title}</span>
+                  <span className="text-sm font-medium text-ink truncate">{project.title}</span>
                 </div>
-                <span className="text-xs font-mono tabular-nums text-ochre font-medium shrink-0">
-                  +{boss.xpReward} XP
+                <span className="text-xs font-mono tabular-nums text-umber shrink-0">
+                  {project.microSteps.length} steps finished
                 </span>
               </div>
             ))}

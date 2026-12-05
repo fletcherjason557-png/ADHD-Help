@@ -1,24 +1,24 @@
 import { useEffect, useState } from 'react';
-import { ArrowDown, CheckCircle2, Flame, Sparkles, Timer, X } from 'lucide-react';
-import type { HeroProfile, Quest } from '../types';
+import { ArrowDown, CheckCircle2, Moon, Sparkles, Timer, X } from 'lucide-react';
+import type { Task, UserProfile } from '../types';
 
-interface CampfireWindDownModalProps {
+interface EveningWindDownModalProps {
   isOpen: boolean;
-  hero: HeroProfile;
-  unfinishedDailyQuests: Quest[];
+  profile: UserProfile;
+  unfinishedDailyTasks: Task[];
   onClose: () => void;
-  onParkToSide: (questId: string) => void;
+  onMoveToLater: (taskId: string) => void;
   onCompleteWindDown: () => void;
 }
 
-export function CampfireWindDownModal({
+export function EveningWindDownModal({
   isOpen,
-  hero,
-  unfinishedDailyQuests,
+  profile,
+  unfinishedDailyTasks,
   onClose,
-  onParkToSide,
+  onMoveToLater,
   onCompleteWindDown,
-}: CampfireWindDownModalProps) {
+}: EveningWindDownModalProps) {
   const [closedMessage, setClosedMessage] = useState(false);
 
   useEffect(() => {
@@ -59,22 +59,22 @@ export function CampfireWindDownModal({
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-stone-border bg-cream/70 shrink-0">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-ochre-soft text-ochre flex items-center justify-center shrink-0">
-              <Flame className="w-4.5 h-4.5" />
+            <div className="w-9 h-9 rounded-xl bg-sage-soft text-sage flex items-center justify-center shrink-0">
+              <Moon className="w-4.5 h-4.5" />
             </div>
             <div>
               <h2 id="winddown-title" className="font-display text-xl font-semibold text-ink">
-                Campfire Wind-Down
+                Evening Wind-Down
               </h2>
               <p className="text-xs text-umber">
-                Celebrate what you touched today and release the rest without guilt.
+                Acknowledge what you touched today and release the rest without guilt.
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close Campfire Wind-Down"
+            aria-label="Close Evening Wind-Down"
             className="p-2 -mr-2 rounded-lg text-umber hover:text-ink hover:bg-linen transition-colors"
           >
             <X className="w-5 h-5" />
@@ -85,12 +85,12 @@ export function CampfireWindDownModal({
         <div className="p-6 overflow-y-auto space-y-6 flex-1">
           {closedMessage ? (
             <div className="py-10 text-center space-y-2">
-              <Sparkles className="w-8 h-8 text-ochre mx-auto" />
+              <Sparkles className="w-8 h-8 text-sage mx-auto" />
               <h3 className="font-display text-2xl font-semibold text-ink">
-                Day closed with kindness
+                Day closed cleanly
               </h3>
               <p className="text-sm text-umber">
-                Your progress is banked. Rest well—tomorrow’s board will be waiting calmly.
+                Rest well—tomorrow’s list will be ready when you are.
               </p>
             </div>
           ) : (
@@ -98,37 +98,37 @@ export function CampfireWindDownModal({
               {/* Today's Stats Strip */}
               <div className="grid grid-cols-3 gap-3">
                 <div className="bg-cream border border-stone-border rounded-xl p-3.5 text-center">
-                  <p className="font-mono text-lg font-semibold text-ochre tabular-nums">
-                    +{hero.earnedTodayXp}
-                  </p>
-                  <p className="text-xs text-umber mt-0.5">XP Earned</p>
-                </div>
-                <div className="bg-cream border border-stone-border rounded-xl p-3.5 text-center">
                   <p className="font-mono text-lg font-semibold text-sage tabular-nums">
-                    {hero.todayLog.length}
+                    {profile.stepsCompletedToday}
                   </p>
-                  <p className="text-xs text-umber mt-0.5">Wins Logged</p>
+                  <p className="text-xs text-umber mt-0.5">Steps Done</p>
                 </div>
                 <div className="bg-cream border border-stone-border rounded-xl p-3.5 text-center">
                   <p className="font-mono text-lg font-semibold text-ink tabular-nums">
-                    {hero.focusMinutesToday}m
+                    {profile.todayLog.length}
+                  </p>
+                  <p className="text-xs text-umber mt-0.5">Items Logged</p>
+                </div>
+                <div className="bg-cream border border-stone-border rounded-xl p-3.5 text-center">
+                  <p className="font-mono text-lg font-semibold text-sage tabular-nums">
+                    {profile.focusMinutesToday}m
                   </p>
                   <p className="text-xs text-umber mt-0.5">Focus Time</p>
                 </div>
               </div>
 
-              {/* Ta-Da List */}
+              {/* Done Today List */}
               <section className="space-y-2.5">
                 <h3 className="font-display text-base font-semibold text-ink">
-                  Today’s Ta-Da List
+                  Done Today
                 </h3>
-                {hero.todayLog.length === 0 ? (
+                {profile.todayLog.length === 0 ? (
                   <p className="text-sm text-umber bg-cream/70 border border-stone-border rounded-xl p-4">
-                    Showing up and checking in still counts. Even rough or foggy days deserve a gentle close.
+                    Showing up and checking in still counts. Even rough or foggy days deserve a calm close.
                   </p>
                 ) : (
                   <ul className="bg-cream/60 border border-stone-border rounded-xl divide-y divide-stone-border/60 max-h-48 overflow-y-auto">
-                    {hero.todayLog.map((entry) => (
+                    {profile.todayLog.map((entry) => (
                       <li key={entry.id} className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs">
                         <span className="flex items-center gap-2 text-ink min-w-0">
                           {entry.kind === 'sprint' ? (
@@ -153,39 +153,39 @@ export function CampfireWindDownModal({
               <section className="space-y-2.5">
                 <div>
                   <h3 className="font-display text-base font-semibold text-ink">
-                    Guilt-Free Rollover ({unfinishedDailyQuests.length} remaining)
+                    Guilt-Free Rollover ({unfinishedDailyTasks.length} remaining)
                   </h3>
                   <p className="text-xs text-umber mt-0.5">
-                    Leave items in Today to carry over cleanly for tomorrow, or park them in Side Quests for breathing room.
+                    Leave items in Today to carry over cleanly for tomorrow, or move them to Later for breathing room.
                   </p>
                 </div>
 
-                {unfinishedDailyQuests.length === 0 ? (
+                {unfinishedDailyTasks.length === 0 ? (
                   <p className="text-xs text-sage-dark bg-sage-soft/70 border border-sage/20 rounded-xl px-4 py-3 font-medium">
-                    Your Daily Priorities board is completely clear!
+                    Your Daily Priorities list is completely clear!
                   </p>
                 ) : (
                   <div className="space-y-2">
-                    {unfinishedDailyQuests.map((q) => {
-                      const doneCount = q.microSteps.filter((s) => s.done).length;
+                    {unfinishedDailyTasks.map((t) => {
+                      const doneCount = t.microSteps.filter((s) => s.done).length;
                       return (
                         <div
-                          key={q.id}
+                          key={t.id}
                           className="flex items-center justify-between gap-3 p-3 rounded-xl bg-cream/60 border border-stone-border"
                         >
                           <div className="min-w-0">
-                            <p className="text-sm font-medium text-ink truncate">{q.title}</p>
+                            <p className="text-sm font-medium text-ink truncate">{t.title}</p>
                             <p className="text-xs text-umber font-mono tabular-nums">
-                              {doneCount}/{q.microSteps.length} steps touched · stays for tomorrow
+                              {doneCount}/{t.microSteps.length} steps touched · stays for tomorrow
                             </p>
                           </div>
                           <button
                             type="button"
-                            onClick={() => onParkToSide(q.id)}
+                            onClick={() => onMoveToLater(t.id)}
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-stone-strong text-umber hover:text-ink hover:bg-linen transition-colors whitespace-nowrap shrink-0"
                           >
                             <ArrowDown className="w-3.5 h-3.5" />
-                            <span>Park in Side</span>
+                            <span>Move to Later</span>
                           </button>
                         </div>
                       );
@@ -212,8 +212,8 @@ export function CampfireWindDownModal({
               onClick={handleFinish}
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold bg-sage text-white hover:bg-sage-dark transition-colors"
             >
-              <Flame className="w-4 h-4" />
-              <span>Close Today (+15 XP)</span>
+              <Moon className="w-4 h-4" />
+              <span>Close Today</span>
             </button>
           </div>
         )}
