@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
@@ -8,7 +9,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const MODEL_NAME = 'gemini-4-hydrogen';
+const MODEL_NAME = process.env.GEMINI_MODEL || 'gemini-4-hydrogen';
+const SYNC_DIR = path.resolve(__dirname, '.hearthquest-sync');
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -79,19 +81,90 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
   };
 }
 
+function sanitizeSyncCode(raw: string): string | null {
+  const cleaned = raw.trim().toLowerCase();
+  if (!/^[a-z0-9-]{4,48}$/.test(cleaned)) {
+    return null;
+  }
+  return cleaned;
+}
+
 async function createServer() {
   const app = express();
   app.use(express.json({ limit: '15mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true });
+    res.json({ ok: true, model: MODEL_NAME });
   });
 
+  // ============================================================================
+  // Optional Cross-Device Sync Vault (stores encrypted/serialized snapshots)
+  // ============================================================================
+  app.put('/api/sync/:code', (req, res) => {
+    const code = sanitizeSyncCode(String(req.params.code || ''));
+    if (!code) {
+      res.status(400).json({
+        error: 'Sync Code must be 4–48 lowercase letters, numbers, or hyphens (e.g. sage-lantern-4821).',
+      });
+      return;
+    }
+
+    const payload = typeof req.body?.payload === 'string' ? req.body.payload : '';
+    if (!payload || payload.length > 2_000_000) {
+      res.status(400).json({ error: 'Sync snapshot is empty or exceeds size limit.' });
+      return;
+    }
+
+    try {
+      fs.mkdirSync(SYNC_DIR, { recursive: true });
+      const updatedAt = new Date().toISOString();
+      const target = path.join(SYNC_DIR, `${code}.json`);
+      const temp = path.join(SYNC_DIR, `${code}.${Date.now()}.tmp`);
+      fs.writeFileSync(temp, JSON.stringify({ updatedAt, payload }), 'utf-8');
+      fs.renameSync(temp, target);
+      res.json({ ok: true, updatedAt });
+    } catch {
+      res.status(500).json({ error: 'Could not write sync vault on server.' });
+    }
+  });
+
+  app.get('/api/sync/:code', (req, res) => {
+    const code = sanitizeSyncCode(String(req.params.code || ''));
+    if (!code) {
+      res.status(400).json({ error: 'Invalid Sync Code format.' });
+      return;
+    }
+
+    const target = path.join(SYNC_DIR, `${code}.json`);
+    if (!fs.existsSync(target)) {
+      res.status(404).json({ error: 'No saved sync vault found for that Sync Code yet.' });
+      return;
+    }
+
+    try {
+      const raw = fs.readFileSync(target, 'utf-8');
+      const parsed = JSON.parse(raw) as { updatedAt?: string; payload?: string };
+      res.json({
+        updatedAt: parsed.updatedAt || new Date().toISOString(),
+        payload: parsed.payload || '',
+      });
+    } catch {
+      res.status(500).json({ error: 'Could not read saved sync vault.' });
+    }
+  });
+
+  // ============================================================================
+  // AI Brain Dump
+  // ============================================================================
   app.post('/api/ai/brain-dump', async (req, res) => {
     const dumpText = typeof req.body?.dumpText === 'string' ? req.body.dumpText.trim() : '';
+    const dailyCap =
+      typeof req.body?.dailyCap === 'number' && Number.isFinite(req.body.dailyCap)
+        ? Math.max(1, Math.min(3, Math.floor(req.body.dailyCap)))
+        : 3;
     const activeDailyCount =
       typeof req.body?.activeDailyCount === 'number' && Number.isFinite(req.body.activeDailyCount)
-        ? Math.max(0, Math.min(3, Math.floor(req.body.activeDailyCount)))
+        ? Math.max(0, Math.min(dailyCap, Math.floor(req.body.activeDailyCount)))
         : 0;
 
     if (!dumpText) {
@@ -111,13 +184,13 @@ async function createServer() {
       return;
     }
 
-    const remainingDailySlots = Math.max(0, 3 - activeDailyCount);
+    const remainingDailySlots = Math.max(0, dailyCap - activeDailyCount);
 
     try {
       const response = await withRetry(() =>
         ai.models.generateContent({
           model: MODEL_NAME,
-          contents: `Brain dump from user:\n"""\n${dumpText}\n"""\n\nOpen Daily Priority slots right now: ${remainingDailySlots}. Extract clear quests with tiny starter micro-steps.`,
+          contents: `Brain dump from user:\n"""\n${dumpText}\n"""\n\nOpen Daily Priority slots right now: ${remainingDailySlots} (cap: ${dailyCap}). Extract clear quests with tiny starter micro-steps, energy tags, optional gentle due dates, and recurrence if mentioned.`,
           config: {
             thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             systemInstruction:
@@ -126,8 +199,11 @@ async function createServer() {
               '1. Create 1 to 6 distinct quests depending on how many tasks are in the dump. ' +
               '2. Tier assignment: assign "boss" to a dreaded, overdue, or large multi-step task (at most 1 boss per dump); assign "daily" to urgent or high-impact tasks today (respecting the remaining daily slots count); assign "side" to smaller errands or later tasks. ' +
               '3. Break EVERY quest into 2 to 5 concrete, non-overwhelming micro-steps (2 to 10 minutes each). The very first micro-step MUST be an ultra-low-friction starter action (e.g., "Open the document and write a rough title"). ' +
-              '4. Use plain, clear everyday phrasing—no cringe roleplay jargon. ' +
-              '5. Provide a short, compassionate 1-sentence encouragement note.',
+              '4. Tag energyLevel as "low" (easy/quick/fog-friendly), "steady" (moderate focus), or "high" (deep focus or dreaded). ' +
+              '5. If the user mentions a deadline or time (e.g. "by 4pm", "Thursday", "tomorrow"), put a short calm label in dueLabel (e.g., "Today · 4pm" or "Thursday"); otherwise empty string. ' +
+              '6. Set timeBlock to "morning", "afternoon", "evening", or "anytime". Set recurrence to "daily", "weekdays", "weekly", or "none" if repeating is mentioned. ' +
+              '7. Use plain, clear everyday phrasing—no cringe roleplay jargon. ' +
+              '8. Provide a short, compassionate 1-sentence encouragement note.',
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
@@ -147,13 +223,29 @@ async function createServer() {
                         type: Type.STRING,
                         description: 'Must be exactly one of: daily, boss, side',
                       },
+                      energyLevel: {
+                        type: Type.STRING,
+                        description: 'Must be one of: low, steady, high',
+                      },
+                      dueLabel: {
+                        type: Type.STRING,
+                        description: 'Optional short deadline label like "Today 4pm" or empty string.',
+                      },
+                      timeBlock: {
+                        type: Type.STRING,
+                        description: 'One of: anytime, morning, afternoon, evening',
+                      },
+                      recurrence: {
+                        type: Type.STRING,
+                        description: 'One of: none, daily, weekdays, weekly',
+                      },
                       estimatedMinutes: {
                         type: Type.INTEGER,
                         description: 'Total estimated minutes across all micro-steps.',
                       },
                       xpReward: {
                         type: Type.INTEGER,
-                        description: 'XP reward: 50-75 for side, 90-120 for daily, 200-280 for boss.',
+                        description: 'XP reward: 50-75 for side, 90-120 for daily, 220-260 for boss.',
                       },
                       microSteps: {
                         type: Type.ARRAY,
@@ -188,6 +280,21 @@ async function createServer() {
         ? parsed.quests.map((q: Record<string, unknown>) => {
             const rawTier = String(q.tier ?? 'side').toLowerCase();
             const tier = rawTier === 'daily' || rawTier === 'boss' || rawTier === 'side' ? rawTier : 'side';
+            const rawEnergy = String(q.energyLevel ?? 'steady').toLowerCase();
+            const energyLevel =
+              rawEnergy === 'low' || rawEnergy === 'steady' || rawEnergy === 'high' ? rawEnergy : 'steady';
+            const rawTimeBlock = String(q.timeBlock ?? 'anytime').toLowerCase();
+            const timeBlock =
+              rawTimeBlock === 'morning' ||
+              rawTimeBlock === 'afternoon' ||
+              rawTimeBlock === 'evening' ||
+              rawTimeBlock === 'anytime'
+                ? rawTimeBlock
+                : 'anytime';
+            const rawRec = String(q.recurrence ?? 'none').toLowerCase();
+            const recurrence =
+              rawRec === 'daily' || rawRec === 'weekdays' || rawRec === 'weekly' ? rawRec : 'none';
+
             const microSteps = Array.isArray(q.microSteps)
               ? q.microSteps
                   .map((s: Record<string, unknown>) => ({
@@ -197,12 +304,21 @@ async function createServer() {
                   .filter((s: { label: string }) => s.label.length > 0)
               : [];
 
+            const totalStepMins = microSteps.reduce((acc: number, s: { minutes: number }) => acc + s.minutes, 0);
+
             return {
               title: String(q.title ?? 'Untitled Quest').trim(),
               notes: typeof q.notes === 'string' ? q.notes.trim() : '',
               tier,
-              estimatedMinutes: Math.max(2, Math.min(180, Number(q.estimatedMinutes) || 15)),
-              xpReward: Math.max(30, Math.min(300, Number(q.xpReward) || (tier === 'boss' ? 220 : tier === 'daily' ? 100 : 60))),
+              energyLevel,
+              dueLabel: typeof q.dueLabel === 'string' ? q.dueLabel.trim().slice(0, 40) : '',
+              timeBlock,
+              recurrence,
+              estimatedMinutes: Math.max(2, Math.min(180, totalStepMins || Number(q.estimatedMinutes) || 15)),
+              xpReward: Math.max(
+                30,
+                Math.min(300, Number(q.xpReward) || (tier === 'boss' ? 250 : tier === 'daily' ? 100 : 60))
+              ),
               microSteps:
                 microSteps.length > 0
                   ? microSteps
@@ -224,6 +340,9 @@ async function createServer() {
     }
   });
 
+  // ============================================================================
+  // AI Shrink Step
+  // ============================================================================
   app.post('/api/ai/shrink-step', async (req, res) => {
     const questTitle = typeof req.body?.questTitle === 'string' ? req.body.questTitle.trim() : '';
     const stepLabel = typeof req.body?.stepLabel === 'string' ? req.body.stepLabel.trim() : '';
@@ -295,6 +414,116 @@ async function createServer() {
     }
   });
 
+  // ============================================================================
+  // AI "I'm Stuck" Rescue (handles unclear, dreading, boring, or too_big)
+  // ============================================================================
+  app.post('/api/ai/stuck-rescue', async (req, res) => {
+    const questTitle = typeof req.body?.questTitle === 'string' ? req.body.questTitle.trim() : '';
+    const stepLabel = typeof req.body?.stepLabel === 'string' ? req.body.stepLabel.trim() : '';
+    const rawReason = typeof req.body?.reason === 'string' ? req.body.reason.trim().toLowerCase() : 'too_big';
+    const reason =
+      rawReason === 'unclear' || rawReason === 'dreading' || rawReason === 'boring' ? rawReason : 'too_big';
+
+    if (!questTitle || !stepLabel) {
+      res.status(400).json({ error: 'Quest title and step label are required.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'Gemini API key is not configured. Please check Settings > Secrets.',
+      });
+      return;
+    }
+
+    const reasonGuide: Record<string, string> = {
+      too_big: 'Break this step into 3 absurdly easy 1–3 minute physical micro-actions.',
+      unclear:
+        'Give a short concrete starter template or first-sentence draft in starterDraft so the user does not face a blank page, plus 2 simple concrete micro-steps.',
+      dreading:
+        'Offer a warm, non-judgmental 1-sentence permission-to-do-it-badly reframe, and create 2 super-gentle 2-minute micro-steps that lower emotional dread.',
+      boring:
+        'Reframe as a playful 5-minute beat-the-clock mini-challenge with 2 crisp, fast micro-steps.',
+    };
+
+    try {
+      const response = await withRetry(() =>
+        ai.models.generateContent({
+          model: MODEL_NAME,
+          contents: `Quest: "${questTitle}"\nStuck step: "${stepLabel}"\nWhy the user is stuck: ${reason}\n\nInstruction: ${reasonGuide[reason]}`,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            systemInstruction:
+              'You are a warm, practical ADHD executive-function coach. Help the user cross the Wall of Awful with plain, kind, concrete steps and zero preachiness.',
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                reframe: {
+                  type: Type.STRING,
+                  description: 'One calm, compassionate sentence tailored to why they feel stuck.',
+                },
+                starterDraft: {
+                  type: Type.STRING,
+                  description: 'Optional concrete opening line or quick checklist if reason is unclear, else empty string.',
+                },
+                suggestedMinutes: {
+                  type: Type.INTEGER,
+                  description: 'Suggested short focus sprint duration (2 or 5 minutes).',
+                },
+                steps: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      label: { type: Type.STRING, description: 'Tiny concrete action.' },
+                      minutes: { type: Type.INTEGER, description: '1 to 5 minutes.' },
+                    },
+                    required: ['label', 'minutes'],
+                  },
+                },
+              },
+              required: ['reframe', 'steps', 'suggestedMinutes'],
+            },
+          },
+        })
+      );
+
+      const rawText = (response.text ?? '').trim();
+      if (!rawText) {
+        res.status(502).json({ error: 'Received an empty response from the AI service.' });
+        return;
+      }
+
+      const parsed = JSON.parse(rawText);
+      const steps = Array.isArray(parsed.steps)
+        ? parsed.steps
+            .map((s: Record<string, unknown>) => ({
+              label: String(s.label ?? '').trim(),
+              minutes: Math.max(1, Math.min(10, Number(s.minutes) || 2)),
+            }))
+            .filter((s: { label: string }) => s.label.length > 0)
+        : [];
+
+      res.json({
+        reframe:
+          typeof parsed.reframe === 'string' && parsed.reframe.trim()
+            ? parsed.reframe.trim()
+            : 'Messy progress still counts—just start with the first tiny move.',
+        starterDraft: typeof parsed.starterDraft === 'string' ? parsed.starterDraft.trim() : '',
+        suggestedMinutes: Math.max(2, Math.min(10, Number(parsed.suggestedMinutes) || (reason === 'dreading' ? 2 : 5))),
+        steps,
+      });
+    } catch (err: unknown) {
+      const formatted = formatGeminiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  // ============================================================================
+  // AI Voice Transcription
+  // ============================================================================
   app.post('/api/ai/transcribe', async (req, res) => {
     const audioBase64 = typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64.trim() : '';
     const rawMime = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim().toLowerCase() : 'audio/webm';
