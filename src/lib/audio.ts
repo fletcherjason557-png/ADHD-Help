@@ -1,6 +1,6 @@
 import type { AmbientSound, ChimeStyle } from '../types';
 
-export type ChimeEvent = 'step' | 'quest' | 'levelup' | 'nudge' | 'halfway' | 'timerDone' | 'breakDone';
+export type ChimeEvent = 'step' | 'task' | 'nudge' | 'halfway' | 'timerDone' | 'breakDone';
 
 let sharedAudioCtx: AudioContext | null = null;
 
@@ -64,17 +64,10 @@ export function playSoftChime(style: ChimeStyle, event: ChimeEvent): void {
       }
       break;
     }
-    case 'quest': {
+    case 'task': {
       playNote(ctx, 523.25, 0, baseDecay, wave, vol);
       playNote(ctx, 659.25, 0.09, baseDecay, wave, vol * 0.95);
       playNote(ctx, 783.99, 0.18, baseDecay * 1.25, wave, vol);
-      break;
-    }
-    case 'levelup': {
-      const notes = [440, 554.37, 659.25, 880];
-      notes.forEach((n, idx) => {
-        playNote(ctx, n, idx * 0.1, baseDecay * 1.4, wave, vol * 0.95);
-      });
       break;
     }
     case 'nudge': {

@@ -11,13 +11,13 @@ import {
   X,
 } from 'lucide-react';
 import type {
-  BrainDumpDraftQuest,
+  BrainDumpDraftTask,
   EnergyLevel,
-  QuestTier,
   RecurrenceRule,
+  TaskCategory,
   TimeBlock,
 } from '../types';
-import { makeId } from '../lib/rpg';
+import { makeId } from '../lib/store';
 
 interface BrainDumpModalProps {
   isOpen: boolean;
@@ -25,10 +25,10 @@ interface BrainDumpModalProps {
   activeDailyCount: number;
   dailyCap: number;
   onClose: () => void;
-  onCommitQuests: (drafts: BrainDumpDraftQuest[]) => void;
+  onCommitTasks: (drafts: BrainDumpDraftTask[]) => void;
 }
 
-const DRAFT_STORAGE_KEY = 'hearthquest_brain_dump_draft_v1';
+const DRAFT_STORAGE_KEY = 'hearth_brain_dump_draft_v1';
 const MAX_DUMP_CHARS = 4000;
 const MAX_RECORDING_SECONDS = 120;
 
@@ -79,7 +79,7 @@ export function BrainDumpModal({
   activeDailyCount,
   dailyCap,
   onClose,
-  onCommitQuests,
+  onCommitTasks,
 }: BrainDumpModalProps) {
   const [dumpText, setDumpText] = useState(() => {
     if (typeof window === 'undefined') return '';
@@ -93,7 +93,7 @@ export function BrainDumpModal({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [encouragement, setEncouragement] = useState<string | null>(null);
-  const [drafts, setDrafts] = useState<BrainDumpDraftQuest[]>([]);
+  const [drafts, setDrafts] = useState<BrainDumpDraftTask[]>([]);
 
   // Voice-to-text state
   const [isRecording, setIsRecording] = useState(false);
@@ -112,7 +112,6 @@ export function BrainDumpModal({
   const dumpTextRef = useRef(dumpText);
   dumpTextRef.current = dumpText;
 
-  // Persist raw draft in sessionStorage so accidental refreshes never lose it
   useEffect(() => {
     if (typeof window === 'undefined') return;
     try {
@@ -186,46 +185,43 @@ export function BrainDumpModal({
           return;
         }
 
-        const parsedQuests: BrainDumpDraftQuest[] = Array.isArray(data.quests)
-          ? data.quests.map(
-              (q: {
-                title: string;
-                notes?: string;
-                tier: QuestTier;
-                estimatedMinutes: number;
-                xpReward: number;
-                energyLevel?: EnergyLevel;
-                recurrence?: RecurrenceRule;
-                dueLabel?: string;
-                timeBlock?: TimeBlock;
-                microSteps: { label: string; minutes: number }[];
-              }) => ({
-                tempId: makeId('draft'),
-                selected: true,
-                title: q.title,
-                notes: q.notes || '',
-                tier: q.tier,
-                estimatedMinutes: q.estimatedMinutes,
-                xpReward: q.xpReward,
-                energyLevel: q.energyLevel || 'steady',
-                recurrence: q.recurrence || 'none',
-                dueLabel: q.dueLabel || '',
-                timeBlock: q.timeBlock || 'anytime',
-                microSteps: q.microSteps.map((s) => ({
-                  id: makeId('dstep'),
-                  label: s.label,
-                  minutes: s.minutes,
-                })),
-              })
-            )
-          : [];
+        const rawItems = Array.isArray(data.tasks) ? data.tasks : [];
+        const parsedTasks: BrainDumpDraftTask[] = rawItems.map(
+          (t: {
+            title: string;
+            notes?: string;
+            category: TaskCategory;
+            estimatedMinutes: number;
+            energyLevel?: EnergyLevel;
+            recurrence?: RecurrenceRule;
+            dueLabel?: string;
+            timeBlock?: TimeBlock;
+            microSteps: { label: string; minutes: number }[];
+          }) => ({
+            tempId: makeId('draft'),
+            selected: true,
+            title: t.title,
+            notes: t.notes || '',
+            category: t.category,
+            estimatedMinutes: t.estimatedMinutes,
+            energyLevel: t.energyLevel || 'steady',
+            recurrence: t.recurrence || 'none',
+            dueLabel: t.dueLabel || '',
+            timeBlock: t.timeBlock || 'anytime',
+            microSteps: t.microSteps.map((s) => ({
+              id: makeId('dstep'),
+              label: s.label,
+              minutes: s.minutes,
+            })),
+          })
+        );
 
-        if (parsedQuests.length === 0) {
+        if (parsedTasks.length === 0) {
           setError(
             'No clear tasks were detected. Try writing or speaking a sentence or two about what you want to get done.'
           );
         } else {
-          setDrafts(parsedQuests);
+          setDrafts(parsedTasks);
           setEncouragement(data.encouragement || null);
         }
       } catch {
@@ -266,10 +262,10 @@ export function BrainDumpModal({
           const combined = prev ? `${prev}\n${transcript}` : transcript;
           setDumpText(combined);
           if (autoOrganizeVoice) {
-            setVoiceNote('Transcribed! Organizing into quests...');
+            setVoiceNote('Transcribed! Organizing into tasks...');
             void runAnalyzeWithText(combined);
           } else {
-            setVoiceNote('Voice note added to your Brain Dump. Edit anything or tap Break Into Quests.');
+            setVoiceNote('Voice note added to your Brain Dump. Edit anything or tap Break Into Tasks.');
           }
         }
       } catch {
@@ -369,7 +365,6 @@ export function BrainDumpModal({
     }
   }, []);
 
-  // Auto-start voice recording when launched from Quick Catch's Speak button
   useEffect(() => {
     if (isOpen && autoStartVoice && !autoVoiceTriggeredRef.current && drafts.length === 0) {
       autoVoiceTriggeredRef.current = true;
@@ -403,7 +398,6 @@ export function BrainDumpModal({
     };
   }, [cleanupMediaResources]);
 
-  // Recording clock with 2-minute safety cap
   useEffect(() => {
     if (!isRecording) return;
     const interval = window.setInterval(() => {
@@ -430,10 +424,10 @@ export function BrainDumpModal({
     );
   };
 
-  const updateDraftField = <K extends keyof BrainDumpDraftQuest>(
+  const updateDraftField = <K extends keyof BrainDumpDraftTask>(
     tempId: string,
     key: K,
-    value: BrainDumpDraftQuest[K]
+    value: BrainDumpDraftTask[K]
   ) => {
     setDrafts((prev) =>
       prev.map((d) => (d.tempId === tempId ? { ...d, [key]: value } : d))
@@ -466,7 +460,7 @@ export function BrainDumpModal({
   const handleConfirm = () => {
     const selected = drafts.filter((d) => d.selected && d.title.trim().length > 0);
     if (selected.length === 0) return;
-    onCommitQuests(selected);
+    onCommitTasks(selected);
     setDumpText('');
     setDrafts([]);
     setEncouragement(null);
@@ -662,7 +656,7 @@ export function BrainDumpModal({
                   <span className="font-mono tabular-nums font-medium text-ink">
                     {activeDailyCount}/{dailyCap}
                   </span>{' '}
-                  Daily Priorities filled. Extra quests will be neatly placed in Boss Battles or Side Quests.
+                  Daily Priorities filled. Extra tasks will be neatly placed in Big Projects or Later.
                 </p>
               </div>
 
@@ -670,7 +664,7 @@ export function BrainDumpModal({
                 <div className="space-y-3 pt-2" aria-live="polite">
                   <div className="flex items-center gap-2 text-xs font-medium text-sage">
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Sorting thoughts into tiny, winnable quests...</span>
+                    <span>Sorting thoughts into calm, doable steps...</span>
                   </div>
                   {[1, 2].map((n) => (
                     <div
@@ -695,7 +689,7 @@ export function BrainDumpModal({
 
               <div className="flex items-center justify-between">
                 <p className="text-xs font-medium text-umber">
-                  Review and tweak before adding to your board ({selectedCount} selected)
+                  Review and tweak before adding to your list ({selectedCount} selected)
                 </p>
                 <button
                   type="button"
@@ -743,23 +737,21 @@ export function BrainDumpModal({
                             className="flex-1 min-w-0 bg-paper border border-stone-border rounded-lg px-2.5 py-1.5 text-sm font-semibold text-ink"
                           />
                           <select
-                            aria-label="Quest tier"
-                            value={draft.tier}
+                            aria-label="Task category"
+                            value={draft.category}
                             onChange={(e) =>
-                              updateDraftField(draft.tempId, 'tier', e.target.value as QuestTier)
+                              updateDraftField(draft.tempId, 'category', e.target.value as TaskCategory)
                             }
                             className="px-2.5 py-1.5 text-xs font-medium bg-paper border border-stone-border rounded-lg text-ink shrink-0"
                           >
                             <option value="daily">Daily Priority</option>
-                            <option value="boss">Boss Battle</option>
-                            <option value="side">Side Quest</option>
+                            <option value="project">Big Project</option>
+                            <option value="later">Later</option>
                           </select>
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2 text-xs text-umber">
-                          <span className="font-mono tabular-nums">
-                            +{draft.xpReward} XP · {draft.estimatedMinutes} min
-                          </span>
+                          <span className="font-mono tabular-nums">{draft.estimatedMinutes} min</span>
                           <select
                             aria-label="Energy level"
                             value={draft.energyLevel}
@@ -893,7 +885,7 @@ export function BrainDumpModal({
               ) : (
                 <>
                   <Sparkles className="w-4 h-4" />
-                  <span>Break Into Quests</span>
+                  <span>Break Into Tasks</span>
                 </>
               )}
             </button>
@@ -906,7 +898,7 @@ export function BrainDumpModal({
             >
               <Plus className="w-4 h-4" />
               <span>
-                Add {selectedCount} {selectedCount === 1 ? 'Quest' : 'Quests'}
+                Add {selectedCount} {selectedCount === 1 ? 'Task' : 'Tasks'}
               </span>
             </button>
           )}

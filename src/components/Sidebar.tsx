@@ -1,23 +1,21 @@
 import {
-  BookOpen,
   Compass,
-  Shield,
+  FolderKanban,
+  ListTodo,
+  SlidersHorizontal,
   Sun,
   Timer,
-  User,
   X,
 } from 'lucide-react';
-import type { FocusState, HeroProfile, ViewTab } from '../types';
-import { ASSET_PATHS, getHeroTitle, xpForLevel } from '../lib/rpg';
-import { ResilientImage } from './ResilientImage';
+import type { FocusState, UserProfile, ViewTab } from '../types';
 
 interface SidebarProps {
   activeTab: ViewTab;
   onSelectTab: (tab: ViewTab) => void;
-  hero: HeroProfile;
+  profile: UserProfile;
   dailyActiveCount: number;
   dailyCap: number;
-  bossActiveCount: number;
+  projectsActiveCount: number;
   totalActiveCount: number;
   focus: FocusState;
   mobileOpen: boolean;
@@ -33,18 +31,21 @@ function formatClock(seconds: number): string {
 export function Sidebar({
   activeTab,
   onSelectTab,
-  hero,
+  profile,
   dailyActiveCount,
   dailyCap,
-  bossActiveCount,
+  projectsActiveCount,
   totalActiveCount,
   focus,
   mobileOpen,
   onCloseMobile,
 }: SidebarProps) {
-  const neededXp = xpForLevel(hero.level);
-  const xpPct = Math.min(100, Math.round((hero.currentXp / neededXp) * 100));
-  const heroTitle = getHeroTitle(hero.heroClass, hero.level);
+  const energyLabel =
+    profile.currentEnergy === 'low'
+      ? 'Low Fog'
+      : profile.currentEnergy === 'high'
+      ? 'High Focus'
+      : 'Steady';
 
   const navItems: {
     id: ViewTab;
@@ -55,13 +56,13 @@ export function Sidebar({
   }[] = [
     { id: 'today', label: 'Today', shortLabel: 'Today', icon: Sun, meta: `${dailyActiveCount}/${dailyCap}` },
     {
-      id: 'bosses',
-      label: 'Boss Battles',
-      shortLabel: 'Bosses',
-      icon: Shield,
-      meta: bossActiveCount > 0 ? String(bossActiveCount) : undefined,
+      id: 'projects',
+      label: 'Big Projects',
+      shortLabel: 'Projects',
+      icon: FolderKanban,
+      meta: projectsActiveCount > 0 ? String(projectsActiveCount) : undefined,
     },
-    { id: 'quests', label: 'Quest Log', shortLabel: 'Quests', icon: BookOpen, meta: String(totalActiveCount) },
+    { id: 'tasks', label: 'All Tasks', shortLabel: 'Tasks', icon: ListTodo, meta: String(totalActiveCount) },
     {
       id: 'focus',
       label: 'Focus Timer',
@@ -69,7 +70,7 @@ export function Sidebar({
       icon: Timer,
       meta: focus.isRunning ? formatClock(focus.remainingSeconds) : undefined,
     },
-    { id: 'hero', label: 'Hero & Nudges', shortLabel: 'Hero', icon: User },
+    { id: 'settings', label: 'Settings & Insights', shortLabel: 'Settings', icon: SlidersHorizontal },
   ];
 
   const handleNav = (tab: ViewTab) => {
@@ -88,7 +89,7 @@ export function Sidebar({
         >
           <Compass className="w-5 h-5 text-sage shrink-0" strokeWidth={2} />
           <span className="font-display text-xl font-semibold tracking-tight text-ink whitespace-nowrap shrink-0">
-            Hearthquest
+            Hearth
           </span>
         </button>
         <button
@@ -101,59 +102,31 @@ export function Sidebar({
         </button>
       </div>
 
-      {/* Hero Summary Block */}
-      <div className="px-6 py-5 border-b border-stone-border">
-        <div className="flex items-center gap-3.5">
-          <div className="w-12 h-12 rounded-xl overflow-hidden border border-stone-border shrink-0 bg-linen">
-            <ResilientImage
-              src={ASSET_PATHS.heroCrest}
-              alt="Hearthquest wayfarer crest"
-              className="w-full h-full object-cover"
-              fallbackIcon="compass"
-            />
-          </div>
-          <div className="min-w-0 flex-1">
-            <p className="font-display text-base font-semibold text-ink truncate">
-              {hero.name}
-            </p>
-            <p className="text-xs text-umber truncate">
-              Level {hero.level} · {heroTitle}
-            </p>
-          </div>
+      {/* Calm Today Summary Block (no XP, levels, or streaks) */}
+      <div className="px-6 py-5 border-b border-stone-border space-y-3">
+        <div className="min-w-0">
+          <p className="font-display text-base font-semibold text-ink truncate">
+            {profile.name}
+          </p>
+          <p className="text-xs text-umber mt-0.5">
+            Energy: <span className="font-medium text-ink">{energyLabel}</span>
+            {profile.bareMinimumMode ? ' · 1-Priority Day' : ''}
+          </p>
         </div>
 
-        {/* XP Progress */}
-        <div className="mt-4">
-          <div className="flex items-baseline justify-between text-xs mb-1.5">
-            <span className="text-umber font-medium">Experience</span>
-            <span className="font-mono tabular-nums text-ink font-medium">
-              {hero.currentXp} / {neededXp} XP
-            </span>
+        <div className="grid grid-cols-2 gap-2 pt-1">
+          <div className="bg-cream border border-stone-border rounded-lg px-3 py-2">
+            <p className="font-mono text-sm font-semibold text-ink tabular-nums">
+              {profile.stepsCompletedToday}
+            </p>
+            <p className="text-[11px] text-umber">Steps today</p>
           </div>
-          <div
-            className="w-full h-2 rounded-full bg-linen overflow-hidden"
-            role="progressbar"
-            aria-valuenow={xpPct}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-label="Hero experience progress"
-          >
-            <div
-              className="h-full bg-ochre rounded-full transition-transform duration-300 origin-left"
-              style={{ transform: `scaleX(${Math.max(0.02, xpPct / 100)})` }}
-            />
+          <div className="bg-cream border border-stone-border rounded-lg px-3 py-2">
+            <p className="font-mono text-sm font-semibold text-sage tabular-nums">
+              {profile.focusMinutesToday}m
+            </p>
+            <p className="text-[11px] text-umber">Focus today</p>
           </div>
-        </div>
-
-        {/* Quiet inline streak & grace metadata */}
-        <div className="mt-3.5 flex items-center justify-between text-xs text-umber tabular-nums">
-          <span>
-            Streak <strong className="font-mono font-semibold text-ink">{hero.streakDays}d</strong>
-          </span>
-          <span aria-hidden="true">·</span>
-          <span>
-            Grace Shields <strong className="font-mono font-semibold text-ink">{hero.graceShields}</strong>
-          </span>
         </div>
       </div>
 
@@ -258,9 +231,7 @@ export function Sidebar({
               onClick={() => handleNav(item.id)}
               aria-current={isActive ? 'page' : undefined}
               className={`flex flex-col items-center justify-center py-1.5 px-1 rounded-lg transition-colors ${
-                isActive
-                  ? 'bg-sage-soft text-sage-dark'
-                  : 'text-umber hover:text-ink'
+                isActive ? 'bg-sage-soft text-sage-dark' : 'text-umber hover:text-ink'
               }`}
             >
               <Icon

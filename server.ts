@@ -63,7 +63,12 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
       ? Number((err as { status?: unknown }).status)
       : 500;
 
-  if (status === 403 || status === 400 || rawMessage.includes('API_KEY_INVALID') || rawMessage.includes('PERMISSION_DENIED')) {
+  if (
+    status === 403 ||
+    status === 400 ||
+    rawMessage.includes('API_KEY_INVALID') ||
+    rawMessage.includes('PERMISSION_DENIED')
+  ) {
     return {
       status: status === 403 ? 403 : 400,
       message: 'The Gemini API key appears invalid or lacks permission. Please verify it in Settings > Secrets.',
@@ -179,7 +184,7 @@ async function createServer() {
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
-        error: 'Gemini API key is not configured. Please check Settings > Secrets, or add quests manually.',
+        error: 'Gemini API key is not configured. Please check Settings > Secrets, or add tasks manually.',
       });
       return;
     }
@@ -190,19 +195,19 @@ async function createServer() {
       const response = await withRetry(() =>
         ai.models.generateContent({
           model: MODEL_NAME,
-          contents: `Brain dump from user:\n"""\n${dumpText}\n"""\n\nOpen Daily Priority slots right now: ${remainingDailySlots} (cap: ${dailyCap}). Extract clear quests with tiny starter micro-steps, energy tags, optional gentle due dates, and recurrence if mentioned.`,
+          contents: `Brain dump from user:\n"""\n${dumpText}\n"""\n\nOpen Daily Priority slots right now: ${remainingDailySlots} (cap: ${dailyCap}). Extract clear tasks with tiny starter micro-steps, energy tags, optional gentle due dates, and recurrence if mentioned.`,
           config: {
             thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             systemInstruction:
-              'You are a warm, grounded ADHD executive-function organizer inside an RPG quest app called Hearthquest. ' +
-              'Turn messy thoughts into clear, concrete, calm quests. Rules: ' +
-              '1. Create 1 to 6 distinct quests depending on how many tasks are in the dump. ' +
-              '2. Tier assignment: assign "boss" to a dreaded, overdue, or large multi-step task (at most 1 boss per dump); assign "daily" to urgent or high-impact tasks today (respecting the remaining daily slots count); assign "side" to smaller errands or later tasks. ' +
-              '3. Break EVERY quest into 2 to 5 concrete, non-overwhelming micro-steps (2 to 10 minutes each). The very first micro-step MUST be an ultra-low-friction starter action (e.g., "Open the document and write a rough title"). ' +
+              'You are a warm, grounded ADHD executive-function organizer inside a calm task & focus app called Hearth. ' +
+              'Turn messy thoughts into clear, concrete, calm tasks. Rules: ' +
+              '1. Create 1 to 6 distinct tasks depending on how many items are in the dump. ' +
+              '2. Category assignment: assign "project" to a dreaded, overdue, or large multi-step task (at most 1 big project per dump); assign "daily" to urgent or high-impact tasks today (respecting the remaining daily slots count); assign "later" to smaller errands or later items. ' +
+              '3. Break EVERY task into 2 to 5 concrete, non-overwhelming micro-steps (2 to 10 minutes each). The very first micro-step MUST be an ultra-low-friction starter action (e.g., "Open the document and write a rough title"). ' +
               '4. Tag energyLevel as "low" (easy/quick/fog-friendly), "steady" (moderate focus), or "high" (deep focus or dreaded). ' +
               '5. If the user mentions a deadline or time (e.g. "by 4pm", "Thursday", "tomorrow"), put a short calm label in dueLabel (e.g., "Today · 4pm" or "Thursday"); otherwise empty string. ' +
               '6. Set timeBlock to "morning", "afternoon", "evening", or "anytime". Set recurrence to "daily", "weekdays", "weekly", or "none" if repeating is mentioned. ' +
-              '7. Use plain, clear everyday phrasing—no cringe roleplay jargon. ' +
+              '7. Use plain, practical everyday phrasing—no gamification, XP, or roleplay language. ' +
               '8. Provide a short, compassionate 1-sentence encouragement note.',
             responseMimeType: 'application/json',
             responseSchema: {
@@ -212,16 +217,16 @@ async function createServer() {
                   type: Type.STRING,
                   description: 'One calm, supportive sentence acknowledging the brain dump.',
                 },
-                quests: {
+                tasks: {
                   type: Type.ARRAY,
                   items: {
                     type: Type.OBJECT,
                     properties: {
                       title: { type: Type.STRING, description: 'Clear, concise task title.' },
                       notes: { type: Type.STRING, description: 'Optional brief context or gentle tip.' },
-                      tier: {
+                      category: {
                         type: Type.STRING,
-                        description: 'Must be exactly one of: daily, boss, side',
+                        description: 'Must be exactly one of: daily, project, later',
                       },
                       energyLevel: {
                         type: Type.STRING,
@@ -243,10 +248,6 @@ async function createServer() {
                         type: Type.INTEGER,
                         description: 'Total estimated minutes across all micro-steps.',
                       },
-                      xpReward: {
-                        type: Type.INTEGER,
-                        description: 'XP reward: 50-75 for side, 90-120 for daily, 220-260 for boss.',
-                      },
                       microSteps: {
                         type: Type.ARRAY,
                         items: {
@@ -259,11 +260,11 @@ async function createServer() {
                         },
                       },
                     },
-                    required: ['title', 'tier', 'estimatedMinutes', 'xpReward', 'microSteps'],
+                    required: ['title', 'category', 'estimatedMinutes', 'microSteps'],
                   },
                 },
               },
-              required: ['encouragement', 'quests'],
+              required: ['encouragement', 'tasks'],
             },
           },
         })
@@ -276,14 +277,19 @@ async function createServer() {
       }
 
       const parsed = JSON.parse(rawText);
-      const quests = Array.isArray(parsed.quests)
-        ? parsed.quests.map((q: Record<string, unknown>) => {
-            const rawTier = String(q.tier ?? 'side').toLowerCase();
-            const tier = rawTier === 'daily' || rawTier === 'boss' || rawTier === 'side' ? rawTier : 'side';
-            const rawEnergy = String(q.energyLevel ?? 'steady').toLowerCase();
+      const tasks = Array.isArray(parsed.tasks)
+        ? parsed.tasks.map((t: Record<string, unknown>) => {
+            const rawCat = String(t.category ?? 'later').toLowerCase();
+            const category =
+              rawCat === 'daily' || rawCat === 'project' || rawCat === 'later'
+                ? rawCat
+                : rawCat === 'boss'
+                ? 'project'
+                : 'later';
+            const rawEnergy = String(t.energyLevel ?? 'steady').toLowerCase();
             const energyLevel =
               rawEnergy === 'low' || rawEnergy === 'steady' || rawEnergy === 'high' ? rawEnergy : 'steady';
-            const rawTimeBlock = String(q.timeBlock ?? 'anytime').toLowerCase();
+            const rawTimeBlock = String(t.timeBlock ?? 'anytime').toLowerCase();
             const timeBlock =
               rawTimeBlock === 'morning' ||
               rawTimeBlock === 'afternoon' ||
@@ -291,12 +297,12 @@ async function createServer() {
               rawTimeBlock === 'anytime'
                 ? rawTimeBlock
                 : 'anytime';
-            const rawRec = String(q.recurrence ?? 'none').toLowerCase();
+            const rawRec = String(t.recurrence ?? 'none').toLowerCase();
             const recurrence =
               rawRec === 'daily' || rawRec === 'weekdays' || rawRec === 'weekly' ? rawRec : 'none';
 
-            const microSteps = Array.isArray(q.microSteps)
-              ? q.microSteps
+            const microSteps = Array.isArray(t.microSteps)
+              ? t.microSteps
                   .map((s: Record<string, unknown>) => ({
                     label: String(s.label ?? '').trim(),
                     minutes: Math.max(1, Math.min(30, Number(s.minutes) || 5)),
@@ -307,18 +313,14 @@ async function createServer() {
             const totalStepMins = microSteps.reduce((acc: number, s: { minutes: number }) => acc + s.minutes, 0);
 
             return {
-              title: String(q.title ?? 'Untitled Quest').trim(),
-              notes: typeof q.notes === 'string' ? q.notes.trim() : '',
-              tier,
+              title: String(t.title ?? 'Untitled Task').trim(),
+              notes: typeof t.notes === 'string' ? t.notes.trim() : '',
+              category,
               energyLevel,
-              dueLabel: typeof q.dueLabel === 'string' ? q.dueLabel.trim().slice(0, 40) : '',
+              dueLabel: typeof t.dueLabel === 'string' ? t.dueLabel.trim().slice(0, 40) : '',
               timeBlock,
               recurrence,
-              estimatedMinutes: Math.max(2, Math.min(180, totalStepMins || Number(q.estimatedMinutes) || 15)),
-              xpReward: Math.max(
-                30,
-                Math.min(300, Number(q.xpReward) || (tier === 'boss' ? 250 : tier === 'daily' ? 100 : 60))
-              ),
+              estimatedMinutes: Math.max(2, Math.min(180, totalStepMins || Number(t.estimatedMinutes) || 15)),
               microSteps:
                 microSteps.length > 0
                   ? microSteps
@@ -332,7 +334,7 @@ async function createServer() {
           typeof parsed.encouragement === 'string' && parsed.encouragement.trim()
             ? parsed.encouragement.trim()
             : 'Everything is out of your head and sorted into small, doable steps.',
-        quests,
+        tasks,
       });
     } catch (err: unknown) {
       const formatted = formatGeminiError(err);
@@ -344,11 +346,11 @@ async function createServer() {
   // AI Shrink Step
   // ============================================================================
   app.post('/api/ai/shrink-step', async (req, res) => {
-    const questTitle = typeof req.body?.questTitle === 'string' ? req.body.questTitle.trim() : '';
+    const taskTitle = typeof req.body?.taskTitle === 'string' ? req.body.taskTitle.trim() : '';
     const stepLabel = typeof req.body?.stepLabel === 'string' ? req.body.stepLabel.trim() : '';
 
-    if (!questTitle || !stepLabel) {
-      res.status(400).json({ error: 'Quest title and step label are required.' });
+    if (!taskTitle || !stepLabel) {
+      res.status(400).json({ error: 'Task title and step label are required.' });
       return;
     }
 
@@ -364,7 +366,7 @@ async function createServer() {
       const response = await withRetry(() =>
         ai.models.generateContent({
           model: MODEL_NAME,
-          contents: `Quest: "${questTitle}"\nStuck step: "${stepLabel}"\n\nBreak this single step into 3 ultra-tiny, effortless physical micro-actions (1-3 minutes each) that eliminate executive dysfunction.`,
+          contents: `Task: "${taskTitle}"\nStuck step: "${stepLabel}"\n\nBreak this single step into 3 ultra-tiny, effortless physical micro-actions (1-3 minutes each) that reduce executive dysfunction.`,
           config: {
             thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             systemInstruction:
@@ -418,14 +420,14 @@ async function createServer() {
   // AI "I'm Stuck" Rescue (handles unclear, dreading, boring, or too_big)
   // ============================================================================
   app.post('/api/ai/stuck-rescue', async (req, res) => {
-    const questTitle = typeof req.body?.questTitle === 'string' ? req.body.questTitle.trim() : '';
+    const taskTitle = typeof req.body?.taskTitle === 'string' ? req.body.taskTitle.trim() : '';
     const stepLabel = typeof req.body?.stepLabel === 'string' ? req.body.stepLabel.trim() : '';
     const rawReason = typeof req.body?.reason === 'string' ? req.body.reason.trim().toLowerCase() : 'too_big';
     const reason =
       rawReason === 'unclear' || rawReason === 'dreading' || rawReason === 'boring' ? rawReason : 'too_big';
 
-    if (!questTitle || !stepLabel) {
-      res.status(400).json({ error: 'Quest title and step label are required.' });
+    if (!taskTitle || !stepLabel) {
+      res.status(400).json({ error: 'Task title and step label are required.' });
       return;
     }
 
@@ -444,18 +446,18 @@ async function createServer() {
       dreading:
         'Offer a warm, non-judgmental 1-sentence permission-to-do-it-badly reframe, and create 2 super-gentle 2-minute micro-steps that lower emotional dread.',
       boring:
-        'Reframe as a playful 5-minute beat-the-clock mini-challenge with 2 crisp, fast micro-steps.',
+        'Offer a quick, practical 5-minute sprint structure with 2 crisp, fast micro-steps.',
     };
 
     try {
       const response = await withRetry(() =>
         ai.models.generateContent({
           model: MODEL_NAME,
-          contents: `Quest: "${questTitle}"\nStuck step: "${stepLabel}"\nWhy the user is stuck: ${reason}\n\nInstruction: ${reasonGuide[reason]}`,
+          contents: `Task: "${taskTitle}"\nStuck step: "${stepLabel}"\nWhy the user is stuck: ${reason}\n\nInstruction: ${reasonGuide[reason]}`,
           config: {
             thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             systemInstruction:
-              'You are a warm, practical ADHD executive-function coach. Help the user cross the Wall of Awful with plain, kind, concrete steps and zero preachiness.',
+              'You are a warm, practical ADHD executive-function coach. Help the user get unstuck with plain, kind, concrete steps and zero preachiness or gamification.',
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
@@ -470,7 +472,7 @@ async function createServer() {
                 },
                 suggestedMinutes: {
                   type: Type.INTEGER,
-                  description: 'Suggested short focus sprint duration (2 or 5 minutes).',
+                  description: 'Suggested short focus timer duration (2 or 5 minutes).',
                 },
                 steps: {
                   type: Type.ARRAY,
@@ -635,11 +637,11 @@ async function createServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Hearthquest server listening on http://0.0.0.0:${PORT}`);
+    console.log(`Hearth server listening on http://0.0.0.0:${PORT}`);
   });
 }
 
 createServer().catch((err) => {
-  console.error('Failed to start Hearthquest server:', err);
+  console.error('Failed to start Hearth server:', err);
   process.exit(1);
 });

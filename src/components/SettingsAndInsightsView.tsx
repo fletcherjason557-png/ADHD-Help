@@ -1,34 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Award,
   Bell,
-  Check,
   Clock,
   Cloud,
   Coffee,
   Download,
   Loader2,
-  Lock,
   Moon,
   Plus,
   RotateCcw,
-  Shield,
-  Sparkles,
   Trash2,
   Upload,
+  User,
   Volume2,
 } from 'lucide-react';
-import type { AppState, ChimeStyle, HeroClass, HeroProfile, NudgeSettings } from '../types';
-import {
-  ASSET_PATHS,
-  HERO_CLASSES,
-  RELICS,
-  getHeroTitle,
-  getTimeCalibrationSummary,
-  maxGraceShieldsForClass,
-  normalizeAppState,
-  xpForLevel,
-} from '../lib/rpg';
+import type { AppState, ChimeStyle, NudgeSettings, UserProfile } from '../types';
+import { getTimeCalibrationSummary, normalizeAppState } from '../lib/store';
 import {
   getBrowserNotificationPermission,
   playSoftChime,
@@ -40,13 +27,12 @@ import {
   pullSyncState,
   pushSyncState,
 } from '../lib/sync';
-import { ResilientImage } from './ResilientImage';
 
-interface HeroAndNudgesViewProps {
-  hero: HeroProfile;
+interface SettingsAndInsightsViewProps {
+  profile: UserProfile;
   nudgeSettings: NudgeSettings;
   fullState: AppState;
-  onUpdateHero: (patch: Partial<HeroProfile>) => void;
+  onUpdateProfile: (patch: Partial<UserProfile>) => void;
   onUpdateNudgeSettings: (patch: Partial<NudgeSettings>) => void;
   onTriggerTestNudge: () => void;
   onImportState: (imported: AppState) => void;
@@ -60,21 +46,21 @@ function formatHour(hour: number): string {
   return `${display}:00 ${suffix}`;
 }
 
-export function HeroAndNudgesView({
-  hero,
+export function SettingsAndInsightsView({
+  profile,
   nudgeSettings,
   fullState,
-  onUpdateHero,
+  onUpdateProfile,
   onUpdateNudgeSettings,
   onTriggerTestNudge,
   onImportState,
   onResetAll,
-}: HeroAndNudgesViewProps) {
-  const [nameInput, setNameInput] = useState(hero.name);
+}: SettingsAndInsightsViewProps) {
+  const [nameInput, setNameInput] = useState(profile.name);
   const [notifPerm, setNotifPerm] = useState(getBrowserNotificationPermission());
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
-  const [newDopamineItem, setNewDopamineItem] = useState('');
+  const [newBreakItem, setNewBreakItem] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Sync Vault state
@@ -83,24 +69,20 @@ export function HeroAndNudgesView({
   const [syncBusy, setSyncBusy] = useState<'push' | 'pull' | null>(null);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
 
-  // Keep nameInput synced when hero resets or restores from backup/sync
   useEffect(() => {
-    setNameInput(hero.name);
-  }, [hero.name]);
+    setNameInput(profile.name);
+  }, [profile.name]);
 
-  const neededXp = xpForLevel(hero.level);
-  const heroTitle = getHeroTitle(hero.heroClass, hero.level);
-  const maxShields = maxGraceShieldsForClass(hero.heroClass);
   const calibration = useMemo(
-    () => getTimeCalibrationSummary(hero.calibrationSamples),
-    [hero.calibrationSamples]
+    () => getTimeCalibrationSummary(profile.calibrationSamples),
+    [profile.calibrationSamples]
   );
 
   const handleSaveName = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = nameInput.trim();
     if (cleaned) {
-      onUpdateHero({ name: cleaned });
+      onUpdateProfile({ name: cleaned });
     }
   };
 
@@ -112,19 +94,19 @@ export function HeroAndNudgesView({
     }
   };
 
-  const handleAddDopamine = (e: React.FormEvent) => {
+  const handleAddBreakItem = (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = newDopamineItem.trim();
+    const cleaned = newBreakItem.trim();
     if (!cleaned) return;
-    if (!hero.dopamineMenu.includes(cleaned)) {
-      onUpdateHero({ dopamineMenu: [...hero.dopamineMenu, cleaned] });
+    if (!profile.breakMenu.includes(cleaned)) {
+      onUpdateProfile({ breakMenu: [...profile.breakMenu, cleaned] });
     }
-    setNewDopamineItem('');
+    setNewBreakItem('');
   };
 
-  const handleRemoveDopamine = (item: string) => {
-    if (hero.dopamineMenu.length <= 1) return;
-    onUpdateHero({ dopamineMenu: hero.dopamineMenu.filter((x) => x !== item) });
+  const handleRemoveBreakItem = (item: string) => {
+    if (profile.breakMenu.length <= 1) return;
+    onUpdateProfile({ breakMenu: profile.breakMenu.filter((x) => x !== item) });
   };
 
   const handleExportJson = () => {
@@ -134,7 +116,7 @@ export function HeroAndNudgesView({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `hearthquest-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    link.download = `hearth-backup-${new Date().toISOString().slice(0, 10)}.json`;
     link.click();
     URL.revokeObjectURL(url);
     setBackupMessage('Backup exported to your downloads.');
@@ -146,13 +128,14 @@ export function HeroAndNudgesView({
     const reader = new FileReader();
     reader.onload = () => {
       try {
-        const parsed = JSON.parse(String(reader.result)) as Partial<AppState>;
-        if (!parsed.hero || !Array.isArray(parsed.quests)) {
-          setBackupMessage('That file does not look like a valid Hearthquest backup.');
+        const parsed = JSON.parse(String(reader.result)) as Record<string, unknown>;
+        const validNew = Boolean(parsed?.profile && Array.isArray(parsed?.tasks));
+        const validLegacy = Boolean(parsed?.hero && Array.isArray(parsed?.quests));
+        if (!validNew && !validLegacy) {
+          setBackupMessage('That file does not look like a valid Hearth backup.');
           return;
         }
-        const normalized = normalizeAppState(parsed);
-        onImportState(normalized);
+        onImportState(normalizeAppState(parsed));
         setBackupMessage('Backup restored successfully.');
       } catch {
         setBackupMessage('Could not read that JSON file. Please check the format.');
@@ -172,7 +155,7 @@ export function HeroAndNudgesView({
       setSyncMessage(
         syncPassphrase.trim()
           ? `Encrypted snapshot saved to "${code}". Use the same Sync Code + passphrase on another device.`
-          : `Snapshot saved to "${code}". Enter this Sync Code on another device to pull your board.`
+          : `Snapshot saved to "${code}". Enter this Sync Code on another device to pull your workspace.`
       );
     } catch (err) {
       setSyncMessage(err instanceof Error ? err.message : 'Sync push failed.');
@@ -197,35 +180,27 @@ export function HeroAndNudgesView({
 
   return (
     <div className="space-y-8">
-      {/* Illustrated Campfire Sanctuary Banner */}
-      <section className="relative rounded-2xl overflow-hidden border border-stone-border bg-linen min-h-[210px] sm:min-h-[240px] flex items-end">
-        <ResilientImage
-          src={ASSET_PATHS.sanctuaryBanner}
-          alt="Warm woodland campfire sanctuary illustration"
-          className="absolute inset-0 w-full h-full object-cover"
-          fallbackIcon="flame"
-          fallbackLabel="Campfire Sanctuary"
-        />
-        <div className="absolute inset-0 bg-gradient-to-t from-ink/85 via-ink/35 to-transparent" />
-        <div className="relative z-10 w-full p-6 sm:p-7 flex flex-col sm:flex-row sm:items-end justify-between gap-4 text-paper">
-          <div>
-            <p className="text-xs font-medium text-paper/85">
-              Level {hero.level} · {heroTitle}
-            </p>
-            <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight mt-0.5 text-paper">
-              {hero.name}’s Campfire
-            </h1>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-paper/90 font-mono tabular-nums">
-            <span>{hero.totalXp} Total XP</span>
-            <span>{hero.questsCompleted} Quests Won</span>
-            <span>{hero.bossesDefeated} Bosses Defeated</span>
-          </div>
+      {/* Calm Header & Simple Activity Summary */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-stone-border">
+        <div>
+          <h1 className="font-display text-3xl sm:text-4xl font-semibold text-ink tracking-tight">
+            Settings & Insights
+          </h1>
+          <p className="text-sm text-umber mt-1">
+            Tailor gentle check-ins, break routines, time calibration, and sync preferences.
+          </p>
         </div>
-      </section>
 
-      {/* Two-column workspace grid: Smart Nudges + Hero Identity */}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-umber font-mono tabular-nums">
+          <span>{profile.tasksCompletedTotal} Tasks Done</span>
+          <span aria-hidden="true">·</span>
+          <span>{profile.projectsCompletedTotal} Projects Done</span>
+          <span aria-hidden="true">·</span>
+          <span>{profile.focusSprintsCompleted} Focus Sessions</span>
+        </div>
+      </div>
+
+      {/* Two-column workspace grid: Smart Nudges + Profile & Time Calibration */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Smart Notifications & Gentle Nudges Panel */}
         <section
@@ -235,10 +210,10 @@ export function HeroAndNudgesView({
           <div className="flex items-start justify-between gap-3">
             <div>
               <h2 id="smart-nudges-heading" className="font-display text-xl font-semibold text-ink">
-                Smart Notifications & Gentle Nudges
+                Smart Nudges & Quiet Hours
               </h2>
               <p className="text-sm text-umber mt-0.5">
-                Varied, non-habituating check-ins that respect quiet hours and offer to swap/shrink if you snooze twice.
+                Varied, gentle check-ins that respect quiet hours and offer to simplify a task if you snooze it twice.
               </p>
             </div>
             <Bell className="w-5 h-5 text-sage shrink-0 mt-0.5" />
@@ -249,7 +224,7 @@ export function HeroAndNudgesView({
               <div>
                 <span className="block text-sm font-medium text-ink">Enable gentle drift check-ins</span>
                 <span className="block text-xs text-umber">
-                  Checks in calmly with varied phrasing when you have not touched a quest for a while.
+                  Checks in calmly with varied phrasing when you have not touched a task for a while.
                 </span>
               </div>
               <input
@@ -405,7 +380,7 @@ export function HeroAndNudgesView({
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-sage text-white hover:bg-sage-dark transition-colors whitespace-nowrap"
                 >
                   <Bell className="w-3.5 h-3.5" />
-                  <span>Test Gentle Nudge</span>
+                  <span>Test Nudge</span>
                 </button>
               </div>
             </div>
@@ -455,220 +430,131 @@ export function HeroAndNudgesView({
           </div>
         </section>
 
-        {/* Hero Profile Customization */}
-        <section
-          aria-labelledby="hero-identity-heading"
-          className="lg:col-span-5 bg-paper border border-stone-border rounded-xl p-6 space-y-5"
-        >
-          <h2 id="hero-identity-heading" className="font-display text-xl font-semibold text-ink">
-            Hero Profile & Class Perk
-          </h2>
-
-          <form onSubmit={handleSaveName} className="space-y-2">
-            <label htmlFor="hero-name-input" className="block text-xs font-medium text-umber">
-              Display name
-            </label>
-            <div className="flex items-center gap-2">
-              <input
-                id="hero-name-input"
-                type="text"
-                maxLength={32}
-                value={nameInput}
-                onChange={(e) => setNameInput(e.target.value)}
-                className="flex-1 min-w-0 px-3 py-2 text-sm bg-cream border border-stone-border rounded-lg text-ink"
-              />
-              <button
-                type="submit"
-                className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-ink text-paper hover:bg-ink/90 whitespace-nowrap"
-              >
-                Save
-              </button>
+        {/* Right Column: Profile + Time-Blindness Calibration */}
+        <div className="lg:col-span-5 space-y-6">
+          {/* Display Name */}
+          <section className="bg-paper border border-stone-border rounded-xl p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-display text-xl font-semibold text-ink">Personalization</h2>
+              <User className="w-4.5 h-4.5 text-sage" />
             </div>
-          </form>
 
-          <div className="space-y-2">
-            <p className="text-xs font-medium text-umber">Choose your class archetype</p>
-            <div className="grid grid-cols-1 gap-2">
-              {HERO_CLASSES.map((cls) => {
-                const selected = hero.heroClass === cls.id;
-                return (
-                  <button
-                    key={cls.id}
-                    type="button"
-                    onClick={() => onUpdateHero({ heroClass: cls.id as HeroClass })}
-                    className={`text-left px-3.5 py-2.5 rounded-lg border transition-colors ${
-                      selected
-                        ? 'bg-sage-soft border-sage text-ink'
-                        : 'bg-cream/50 border-stone-border text-ink hover:bg-linen/70'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-semibold">{cls.id}</span>
-                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-sage-dark">
-                        <Sparkles className="w-3 h-3" />
-                        {cls.perkLabel}
-                        {selected && <Check className="w-3.5 h-3.5 text-sage ml-0.5" />}
-                      </span>
-                    </div>
-                    <p className="text-xs text-umber mt-0.5">{cls.perkDescription}</p>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="pt-3 border-t border-stone-border/80 flex items-center justify-between text-xs text-umber tabular-nums">
-            <span className="flex items-center gap-1.5">
-              <Shield className="w-3.5 h-3.5 text-sage" />
-              <span>
-                Grace Shields: {hero.graceShields}/{maxShields}
-              </span>
-            </span>
-            <span className="font-mono">Next Lv: {neededXp - hero.currentXp} XP</span>
-          </div>
-        </section>
-      </div>
-
-      {/* Time-Blindness Calibration + Dopamine Menu Editor */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Time-Blindness Calibration */}
-        <section className="lg:col-span-6 bg-paper border border-stone-border rounded-xl p-6 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="font-display text-lg font-semibold text-ink">
-              Time-Blindness Calibration
-            </h2>
-            <Clock className="w-4.5 h-4.5 text-sage" />
-          </div>
-          {calibration ? (
-            <>
-              <p className="text-sm text-umber leading-relaxed">{calibration.insight}</p>
-              <div className="grid grid-cols-3 gap-2 pt-1 text-center">
-                <div className="bg-cream border border-stone-border rounded-lg p-2.5">
-                  <p className="font-mono text-sm font-semibold text-ink tabular-nums">
-                    {calibration.avgEstimated}m
-                  </p>
-                  <p className="text-[11px] text-umber">Avg Estimated</p>
-                </div>
-                <div className="bg-cream border border-stone-border rounded-lg p-2.5">
-                  <p className="font-mono text-sm font-semibold text-sage tabular-nums">
-                    {calibration.avgActual}m
-                  </p>
-                  <p className="text-[11px] text-umber">Avg Actual</p>
-                </div>
-                <div className="bg-cream border border-stone-border rounded-lg p-2.5">
-                  <p className="font-mono text-sm font-semibold text-ochre tabular-nums">
-                    {calibration.count}
-                  </p>
-                  <p className="text-[11px] text-umber">Tracked Steps</p>
-                </div>
+            <form onSubmit={handleSaveName} className="space-y-2">
+              <label htmlFor="profile-name-input" className="block text-xs font-medium text-umber">
+                Your name (used for greetings)
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  id="profile-name-input"
+                  type="text"
+                  maxLength={32}
+                  value={nameInput}
+                  onChange={(e) => setNameInput(e.target.value)}
+                  className="flex-1 min-w-0 px-3 py-2 text-sm bg-cream border border-stone-border rounded-lg text-ink"
+                />
+                <button
+                  type="submit"
+                  className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-ink text-paper hover:bg-ink/90 whitespace-nowrap"
+                >
+                  Save
+                </button>
               </div>
-            </>
-          ) : (
-            <p className="text-xs text-umber leading-relaxed">
-              Complete at least 2 micro-steps during Focus Timer sprints and Hearthquest will gently compare your estimated vs. actual times here—no judgment, just steady time intuition.
-            </p>
-          )}
-        </section>
+            </form>
+          </section>
 
-        {/* Dopamine Menu Editor */}
-        <section className="lg:col-span-6 bg-paper border border-stone-border rounded-xl p-6 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div>
+          {/* Time-Blindness Calibration */}
+          <section className="bg-paper border border-stone-border rounded-xl p-6 space-y-3">
+            <div className="flex items-center justify-between gap-2">
               <h2 className="font-display text-lg font-semibold text-ink">
-                Personal Dopamine Menu
+                Time-Blindness Calibration
               </h2>
-              <p className="text-xs text-umber">
-                Quick 3–5 minute reset rituals offered after Focus Sprints so breaks don’t become doomscrolls.
-              </p>
+              <Clock className="w-4.5 h-4.5 text-sage" />
             </div>
-            <Coffee className="w-4.5 h-4.5 text-ochre shrink-0" />
-          </div>
-
-          <ul className="space-y-1.5">
-            {hero.dopamineMenu.map((item) => (
-              <li
-                key={item}
-                className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-cream border border-stone-border text-xs text-ink"
-              >
-                <span className="truncate">{item}</span>
-                {hero.dopamineMenu.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() => handleRemoveDopamine(item)}
-                    aria-label={`Remove ${item}`}
-                    className="p-1 text-umber hover:text-clay shrink-0"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
-
-          <form onSubmit={handleAddDopamine} className="flex items-center gap-2 pt-1">
-            <input
-              type="text"
-              value={newDopamineItem}
-              onChange={(e) => setNewDopamineItem(e.target.value)}
-              placeholder="Add a 3-min restorative break idea..."
-              className="flex-1 min-w-0 px-3 py-2 text-xs bg-cream border border-stone-border rounded-lg text-ink"
-            />
-            <button
-              type="submit"
-              disabled={!newDopamineItem.trim()}
-              className="inline-flex items-center gap-1 px-3 py-2 rounded-lg text-xs font-semibold bg-ink text-paper hover:bg-ink/90 disabled:opacity-40 whitespace-nowrap"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Add</span>
-            </button>
-          </form>
-        </section>
+            {calibration ? (
+              <>
+                <p className="text-sm text-umber leading-relaxed">{calibration.insight}</p>
+                <div className="grid grid-cols-3 gap-2 pt-1 text-center">
+                  <div className="bg-cream border border-stone-border rounded-lg p-2.5">
+                    <p className="font-mono text-sm font-semibold text-ink tabular-nums">
+                      {calibration.avgEstimated}m
+                    </p>
+                    <p className="text-[11px] text-umber">Avg Estimated</p>
+                  </div>
+                  <div className="bg-cream border border-stone-border rounded-lg p-2.5">
+                    <p className="font-mono text-sm font-semibold text-sage tabular-nums">
+                      {calibration.avgActual}m
+                    </p>
+                    <p className="text-[11px] text-umber">Avg Actual</p>
+                  </div>
+                  <div className="bg-cream border border-stone-border rounded-lg p-2.5">
+                    <p className="font-mono text-sm font-semibold text-ink tabular-nums">
+                      {calibration.count}
+                    </p>
+                    <p className="text-[11px] text-umber">Tracked Steps</p>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <p className="text-xs text-umber leading-relaxed">
+                Complete at least 2 micro-steps during Focus Timer sessions and Hearth will gently compare your estimated vs. actual times here—no judgment, just steady time intuition.
+              </p>
+            )}
+          </section>
+        </div>
       </div>
 
-      {/* Collectible Campfire Relics (12 milestones) */}
-      <section aria-labelledby="relics-heading" className="space-y-4">
-        <div>
-          <h2 id="relics-heading" className="font-display text-2xl font-semibold text-ink">
-            Campfire Relics ({hero.unlockedRelics.length}/{RELICS.length})
-          </h2>
-          <p className="text-sm text-umber mt-0.5">
-            Quiet keepsakes spanning Day 1 through multi-week milestones—never taken away on rough days.
-          </p>
+      {/* Break Reset Menu Editor */}
+      <section className="bg-paper border border-stone-border rounded-xl p-6 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h2 className="font-display text-lg font-semibold text-ink">
+              Guided Break Menu
+            </h2>
+            <p className="text-xs text-umber">
+              Quick 3–5 minute restorative activities offered after Focus Timer sessions so breaks don’t turn into doomscrolling.
+            </p>
+          </div>
+          <Coffee className="w-4.5 h-4.5 text-ochre shrink-0" />
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {RELICS.map((relic) => {
-            const unlocked = hero.unlockedRelics.includes(relic.id);
-            return (
-              <div
-                key={relic.id}
-                className={`p-5 rounded-xl border ${
-                  unlocked
-                    ? 'bg-paper border-stone-strong'
-                    : 'bg-cream/60 border-stone-border opacity-75'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className={unlocked ? 'font-semibold text-ochre' : 'text-umber'}>
-                    {unlocked ? 'Unlocked' : 'Locked'}
-                  </span>
-                  {unlocked ? (
-                    <Award className="w-4 h-4 text-ochre" />
-                  ) : (
-                    <Lock className="w-3.5 h-3.5 text-umber" />
-                  )}
-                </div>
-                <h3 className="font-display text-base font-semibold text-ink mt-1.5">
-                  {relic.name}
-                </h3>
-                <p className="text-xs text-umber mt-1 leading-relaxed">{relic.description}</p>
-                <p className="text-xs text-umber/85 font-medium mt-2.5 pt-2 border-t border-stone-border/60">
-                  {relic.requirement}
-                </p>
-              </div>
-            );
-          })}
-        </div>
+        <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          {profile.breakMenu.map((item) => (
+            <li
+              key={item}
+              className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-cream border border-stone-border text-xs text-ink"
+            >
+              <span className="truncate">{item}</span>
+              {profile.breakMenu.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => handleRemoveBreakItem(item)}
+                  aria-label={`Remove ${item}`}
+                  className="p-1 text-umber hover:text-clay shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+
+        <form onSubmit={handleAddBreakItem} className="flex items-center gap-2 pt-1 max-w-lg">
+          <input
+            type="text"
+            value={newBreakItem}
+            onChange={(e) => setNewBreakItem(e.target.value)}
+            placeholder="Add a 3-min restorative break idea..."
+            className="flex-1 min-w-0 px-3 py-2 text-xs bg-cream border border-stone-border rounded-lg text-ink"
+          />
+          <button
+            type="submit"
+            disabled={!newBreakItem.trim()}
+            className="inline-flex items-center gap-1 px-3 py-2 rounded-lg text-xs font-semibold bg-ink text-paper hover:bg-ink/90 disabled:opacity-40 whitespace-nowrap"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Add</span>
+          </button>
+        </form>
       </section>
 
       {/* Cross-Device Sync Vault + Local Backup & Reset */}

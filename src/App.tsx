@@ -4,34 +4,30 @@ import type {
   ActiveNudge,
   AmbientSound,
   AppState,
-  BrainDumpDraftQuest,
+  BrainDumpDraftTask,
   EnergyLevel,
   FocusState,
-  HeroProfile,
   NudgeSettings,
-  Quest,
-  QuestTier,
   RecurrenceRule,
   RoutineTemplate,
   ShrinkErrorState,
   StuckReason,
+  Task,
+  TaskCategory,
   UndoAction,
+  UserProfile,
   ViewTab,
 } from './types';
 import {
-  applyXpGain,
-  calculateBossHp,
   createInitialState,
-  evaluateRelics,
   isWithinQuietHours,
   loadPersistedState,
   makeId,
-  markDailyActionForStreak,
   normalizeAppState,
   pickGentleNudgeCopy,
   rolloverStateForToday,
   savePersistedState,
-} from './lib/rpg';
+} from './lib/store';
 import {
   playSoftChime,
   sendBrowserNotification,
@@ -41,23 +37,23 @@ import {
 } from './lib/audio';
 import { Sidebar } from './components/Sidebar';
 import { TodayView } from './components/TodayView';
-import { BossBattlesView } from './components/BossBattlesView';
-import { QuestLogView } from './components/QuestLogView';
+import { ProjectsView } from './components/ProjectsView';
+import { TaskLogView } from './components/TaskLogView';
 import { FocusSanctuaryView } from './components/FocusSanctuaryView';
-import { HeroAndNudgesView } from './components/HeroAndNudgesView';
+import { SettingsAndInsightsView } from './components/SettingsAndInsightsView';
 import { BrainDumpModal } from './components/BrainDumpModal';
-import { CampfireWindDownModal } from './components/CampfireWindDownModal';
+import { EveningWindDownModal } from './components/EveningWindDownModal';
 import { NudgeToast } from './components/NudgeToast';
 
 const VIEW_LABELS: Record<ViewTab, string> = {
   today: 'Today',
-  bosses: 'Boss Battles',
-  quests: 'Quest Log',
+  projects: 'Big Projects',
+  tasks: 'All Tasks',
   focus: 'Focus Timer',
-  hero: 'Hero & Nudges',
+  settings: 'Settings & Insights',
 };
 
-const DEFAULT_TITLE = 'Hearthquest — ADHD RPG Quest & Focus Companion';
+const DEFAULT_TITLE = 'Hearth — ADHD Task & Focus Companion';
 
 function formatTabClock(seconds: number): string {
   const m = Math.floor(seconds / 60);
@@ -81,7 +77,7 @@ export default function App() {
 
   const [focus, setFocus] = useState<FocusState>({
     mode: 'focus',
-    activeQuestId: null,
+    activeTaskId: null,
     activeStepId: null,
     durationSeconds: 15 * 60,
     remainingSeconds: 15 * 60,
@@ -135,7 +131,7 @@ export default function App() {
   useEffect(() => {
     if (focus.isRunning && focus.remainingSeconds > 0) {
       const prefix = focus.mode === 'break' ? 'Break' : 'Focus';
-      document.title = `${formatTabClock(focus.remainingSeconds)} · ${prefix} · Hearthquest`;
+      document.title = `${formatTabClock(focus.remainingSeconds)} · ${prefix} · Hearth`;
     } else {
       document.title = DEFAULT_TITLE;
     }
@@ -166,39 +162,37 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [brainDumpOpen, windDownOpen]);
 
-  const dailyCap = state.hero.bareMinimumMode ? 1 : 3;
+  const dailyCap = state.profile.bareMinimumMode ? 1 : 3;
 
-  const activeQuests = useMemo(
-    () => state.quests.filter((q) => q.status === 'active'),
-    [state.quests]
+  const activeTasks = useMemo(
+    () => state.tasks.filter((t) => t.status === 'active'),
+    [state.tasks]
   );
 
-  const dailyQuests = useMemo(
-    () => activeQuests.filter((q) => q.tier === 'daily'),
-    [activeQuests]
+  const dailyTasks = useMemo(
+    () => activeTasks.filter((t) => t.category === 'daily'),
+    [activeTasks]
   );
 
-  const activeBosses = useMemo(
-    () => activeQuests.filter((q) => q.tier === 'boss'),
-    [activeQuests]
+  const activeProjects = useMemo(
+    () => activeTasks.filter((t) => t.category === 'project'),
+    [activeTasks]
   );
 
-  const defeatedBosses = useMemo(
-    () => state.quests.filter((q) => q.tier === 'boss' && q.status === 'completed'),
-    [state.quests]
+  const completedProjects = useMemo(
+    () => state.tasks.filter((t) => t.category === 'project' && t.status === 'completed'),
+    [state.tasks]
   );
 
-  const sideQuestsCount = useMemo(
-    () => activeQuests.filter((q) => q.tier === 'side').length,
-    [activeQuests]
+  const laterTasksCount = useMemo(
+    () => activeTasks.filter((t) => t.category === 'later').length,
+    [activeTasks]
   );
 
   const hasStarterSamples = useMemo(
-    () => state.quests.some((q) => q.isStarterSample),
-    [state.quests]
+    () => state.tasks.some((t) => t.isStarterSample),
+    [state.tasks]
   );
-
-  const sprintXpBonus = state.hero.heroClass === 'Stargazer' ? 35 : 25;
 
   const touchActivity = useCallback(() => {
     lastInteractionRef.current = Date.now();
@@ -214,14 +208,14 @@ export default function App() {
         return;
       }
 
-      const targetQuest = dailyQuests[0] ?? activeBosses[0] ?? activeQuests[0];
-      const nextStep = targetQuest?.microSteps.find((s) => !s.done);
-      const snoozeKey = nextStep ? `${targetQuest?.id}:${nextStep.id}` : targetQuest?.id ?? 'none';
+      const targetTask = dailyTasks[0] ?? activeProjects[0] ?? activeTasks[0];
+      const nextStep = targetTask?.microSteps.find((s) => !s.done);
+      const snoozeKey = nextStep ? `${targetTask?.id}:${nextStep.id}` : targetTask?.id ?? 'none';
       const snoozeCount = snoozeCountsRef.current[snoozeKey] ?? 0;
 
       const copy = pickGentleNudgeCopy(
         forceKind ?? 'checkin',
-        targetQuest?.title,
+        targetTask?.title,
         nextStep?.label,
         nextStep?.minutes,
         snoozeCount,
@@ -230,7 +224,7 @@ export default function App() {
 
       playSoftChime(settings.chimeStyle, 'nudge');
       if (settings.browserNotificationsEnabled) {
-        sendBrowserNotification('Hearthquest · Gentle Nudge', copy.message);
+        sendBrowserNotification('Hearth · Gentle Nudge', copy.message);
       }
 
       setActiveNudge({
@@ -238,16 +232,16 @@ export default function App() {
         kind: forceKind ?? 'checkin',
         title: copy.title,
         message: copy.message,
-        questId: targetQuest?.id,
+        taskId: targetTask?.id,
         stepId: nextStep?.id,
         createdAt: Date.now(),
-        offerSwap: copy.offerSwap,
+        offerPark: copy.offerPark,
       });
     },
-    [activeBosses, activeQuests, dailyQuests]
+    [activeProjects, activeTasks, dailyTasks]
   );
 
-  // Background Smart Nudge Scheduler (respects quiet hours, snooze, & activity)
+  // Background Smart Nudge Scheduler
   useEffect(() => {
     if (!state.nudgeSettings.enabled) return;
 
@@ -266,8 +260,8 @@ export default function App() {
 
       if (sinceInteraction >= checkInMs) {
         lastInteractionRef.current = now;
-        const hasIdlePriority = dailyQuests.some(
-          (q) => now - new Date(q.lastTouchedAt).getTime() >= idleMs
+        const hasIdlePriority = dailyTasks.some(
+          (t) => now - new Date(t.lastTouchedAt).getTime() >= idleMs
         );
         triggerGentleNudge(hasIdlePriority ? 'idle' : 'checkin', false);
       }
@@ -277,7 +271,7 @@ export default function App() {
   }, [
     brainDumpOpen,
     windDownOpen,
-    dailyQuests,
+    dailyTasks,
     focus.isRunning,
     state.nudgeSettings.enabled,
     triggerGentleNudge,
@@ -353,7 +347,7 @@ export default function App() {
     };
   }, [focus.isRunning, focus.endsAt]);
 
-  // Detect Focus Sprint or Guided Break completion (side-effect-safe outside setState!)
+  // Detect Focus Session or Guided Break completion
   const prevRemainingRef = useRef<number>(focus.remainingSeconds);
   useEffect(() => {
     if (prevRemainingRef.current > 0 && focus.remainingSeconds === 0) {
@@ -363,59 +357,51 @@ export default function App() {
         playSoftChime(settings.chimeStyle, 'breakDone');
         if (settings.browserNotificationsEnabled) {
           sendBrowserNotification(
-            'Hearthquest · Break Complete',
-            'Welcome back! Ready for your next small step?'
+            'Hearth · Break Complete',
+            'Welcome back. Ready for your next small step?'
           );
         }
         setActiveNudge({
           id: makeId('breakdone'),
           kind: 'info',
           title: 'Break complete — welcome back',
-          message: 'Hope that felt good. Pick one small step whenever you’re ready to roll again.',
+          message: 'Hope that felt restorative. Pick one small step whenever you’re ready.',
           createdAt: Date.now(),
         });
       } else {
         const completedMins = Math.max(1, Math.round(focus.durationSeconds / 60));
         const current = stateRef.current;
-        const xpAward = current.hero.heroClass === 'Stargazer' ? 35 : 25;
 
         playSoftChime(settings.chimeStyle, 'timerDone');
         if (settings.browserNotificationsEnabled) {
           sendBrowserNotification(
-            'Hearthquest · Focus Sprint Complete',
-            `You focused for ${completedMins} minutes and earned +${xpAward} XP.`
+            'Hearth · Focus Session Complete',
+            `You focused for ${completedMins} minutes.`
           );
         }
 
-        const streakedHero = markDailyActionForStreak(current.hero);
-        const { updatedHero, leveledUp, newLevel } = applyXpGain(streakedHero, xpAward);
-        const heroWithStats: HeroProfile = {
-          ...updatedHero,
-          focusMinutesToday: updatedHero.focusMinutesToday + completedMins,
-          focusSprintsCompleted: updatedHero.focusSprintsCompleted + 1,
+        const nextProfile: UserProfile = {
+          ...current.profile,
+          focusMinutesToday: current.profile.focusMinutesToday + completedMins,
+          focusSprintsCompleted: current.profile.focusSprintsCompleted + 1,
           todayLog: [
             {
               id: makeId('log'),
-              label: `Completed ${completedMins}-minute Focus Sprint`,
+              label: `Completed ${completedMins}-minute Focus Session`,
               kind: 'sprint' as const,
               minutes: completedMins,
               at: new Date().toISOString(),
             },
-            ...updatedHero.todayLog,
+            ...current.profile.todayLog,
           ].slice(0, 60),
         };
-        heroWithStats.unlockedRelics = evaluateRelics(heroWithStats);
 
-        setState((prev) => ({ ...prev, hero: heroWithStats }));
+        setState((prev) => ({ ...prev, profile: nextProfile }));
         setActiveNudge({
-          id: makeId('celebrate'),
-          kind: leveledUp ? 'levelup' : 'celebration',
-          title: leveledUp
-            ? `Level ${newLevel} Reached!`
-            : `Focus Sprint Complete (+${xpAward} XP)`,
-          message: leveledUp
-            ? `Your ${completedMins}-minute sprint pushed you to Level ${newLevel}. Take a guided break and enjoy the win.`
-            : `Great steady work for ${completedMins} minutes. Check off your step or start a 3–5m Dopamine Break.`,
+          id: makeId('done'),
+          kind: 'done',
+          title: `Focus session complete (${completedMins} min)`,
+          message: 'Nice steady focus. Check off your step or start a 3–5 minute guided break.',
           createdAt: Date.now(),
         });
       }
@@ -424,24 +410,24 @@ export default function App() {
   }, [focus.durationSeconds, focus.mode, focus.remainingSeconds]);
 
   const handleToggleStep = useCallback(
-    (questId: string, stepId: string, actualMinutes?: number) => {
+    (taskId: string, stepId: string, actualMinutes?: number) => {
       touchActivity();
       setShrinkError(null);
 
       const current = stateRef.current;
       const nowIso = new Date().toISOString();
-      let xpDelta = 0;
-      let completedQuest: Quest | null = null;
+      let completedTask: Task | null = null;
       let stepNowDone = false;
       let toggledStepLabel = '';
       let toggledStepEst = 5;
-      let toggledQuestTitle = '';
+      let toggledTaskTitle = '';
 
-      const updatedQuests = current.quests.map((q) => {
-        if (q.id !== questId) return q;
-        toggledQuestTitle = q.title;
+      const updatedTasks = current.tasks.map((t) => {
+        if (t.id !== taskId) return t;
+        toggledTaskTitle = t.title;
+        const wasCompleted = t.status === 'completed';
 
-        const newSteps = q.microSteps.map((s) => {
+        const newSteps = t.microSteps.map((s) => {
           if (s.id !== stepId) return s;
           stepNowDone = !s.done;
           toggledStepLabel = s.label;
@@ -454,124 +440,89 @@ export default function App() {
         });
 
         const allDone = newSteps.length > 0 && newSteps.every((s) => s.done);
-        const alreadyClaimed = Boolean(q.completionRewardClaimed);
-
-        const nextStatus: Quest['status'] = allDone ? 'completed' : 'active';
-        const updatedQuest: Quest = {
-          ...q,
+        const nextStatus: Task['status'] = allDone ? 'completed' : 'active';
+        const updatedTask: Task = {
+          ...t,
           microSteps: newSteps,
           status: nextStatus,
           lastTouchedAt: nowIso,
           completedAt: allDone ? nowIso : undefined,
-          completionRewardClaimed: alreadyClaimed || allDone,
           actualMinutesSpent:
             stepNowDone && actualMinutes
-              ? (q.actualMinutesSpent ?? 0) + actualMinutes
-              : q.actualMinutesSpent,
+              ? (t.actualMinutesSpent ?? 0) + actualMinutes
+              : t.actualMinutesSpent,
         };
 
-        const hp = calculateBossHp(updatedQuest);
-        updatedQuest.bossCurrentHp = hp.currentHp;
-
-        if (stepNowDone) {
-          xpDelta += 15;
-        } else {
-          xpDelta -= 15;
+        if (allDone && !wasCompleted) {
+          completedTask = updatedTask;
         }
 
-        // Prevent XP / completion farming when toggling a step off & back on
-        if (allDone && !alreadyClaimed) {
-          const bossBonus =
-            q.tier === 'boss' && current.hero.heroClass === 'Artisan'
-              ? Math.round(q.xpReward * 0.15)
-              : 0;
-          xpDelta += q.xpReward + bossBonus;
-          completedQuest = { ...updatedQuest, xpReward: q.xpReward + bossBonus };
-        }
-
-        return updatedQuest;
+        return updatedTask;
       });
 
-      const baseHero = stepNowDone ? markDailyActionForStreak(current.hero) : current.hero;
-      const { updatedHero, leveledUp, newLevel } = applyXpGain(baseHero, xpDelta);
-
-      const newLogEntries = [...updatedHero.todayLog];
+      const newLogEntries = [...current.profile.todayLog];
       if (stepNowDone && toggledStepLabel) {
         newLogEntries.unshift({
           id: makeId('log'),
-          label: completedQuest
-            ? `Finished "${toggledQuestTitle}"`
-            : `${toggledStepLabel} (${toggledQuestTitle})`,
-          kind: completedQuest ? 'quest' : 'step',
+          label: completedTask
+            ? `Finished "${toggledTaskTitle}"`
+            : `${toggledStepLabel} (${toggledTaskTitle})`,
+          kind: completedTask ? 'task' : 'step',
           minutes: actualMinutes ?? toggledStepEst,
           at: nowIso,
         });
       }
 
-      const newCalibration = [...updatedHero.calibrationSamples];
+      const newCalibration = [...current.profile.calibrationSamples];
       if (stepNowDone && actualMinutes && actualMinutes > 0) {
         newCalibration.push({
           id: makeId('cal'),
-          questTitle: toggledQuestTitle,
+          taskTitle: toggledTaskTitle,
           estimatedMinutes: toggledStepEst,
           actualMinutes,
           at: nowIso,
         });
       }
 
-      const nextHero: HeroProfile = {
-        ...updatedHero,
-        questsCompleted: updatedHero.questsCompleted + (completedQuest ? 1 : 0),
-        bossesDefeated:
-          updatedHero.bossesDefeated +
-          (completedQuest && (completedQuest as Quest).tier === 'boss' ? 1 : 0),
-        lowFogWins:
-          updatedHero.lowFogWins + (stepNowDone && updatedHero.currentEnergy === 'low' ? 1 : 0),
+      const nextProfile: UserProfile = {
+        ...current.profile,
+        stepsCompletedToday: Math.max(
+          0,
+          current.profile.stepsCompletedToday + (stepNowDone ? 1 : -1)
+        ),
+        tasksCompletedTotal: current.profile.tasksCompletedTotal + (completedTask ? 1 : 0),
+        projectsCompletedTotal:
+          current.profile.projectsCompletedTotal +
+          (completedTask && (completedTask as Task).category === 'project' ? 1 : 0),
         todayLog: newLogEntries.slice(0, 60),
         calibrationSamples: newCalibration.slice(-30),
       };
-      nextHero.unlockedRelics = evaluateRelics(nextHero);
 
       setState({
         ...current,
-        hero: nextHero,
-        quests: updatedQuests,
+        profile: nextProfile,
+        tasks: updatedTasks,
       });
 
-      // Reset elapsed timer counter when completing a step in focus mode
       if (stepNowDone && actualMinutes) {
         setFocus((prev) => ({ ...prev, elapsedFocusSeconds: 0 }));
       }
 
-      // Reset snooze count for this step once touched
-      delete snoozeCountsRef.current[`${questId}:${stepId}`];
+      delete snoozeCountsRef.current[`${taskId}:${stepId}`];
 
-      // Side effects triggered cleanly outside state updater
-      if (leveledUp) {
-        playSoftChime(current.nudgeSettings.chimeStyle, 'levelup');
-        setActiveNudge({
-          id: makeId('lvl'),
-          kind: 'levelup',
-          title: `Level ${newLevel} Reached!`,
-          message: `Steady momentum pays off. Visit Hero & Nudges to see your updated title and relics.`,
-          createdAt: Date.now(),
-        });
-      } else if (completedQuest) {
-        playSoftChime(current.nudgeSettings.chimeStyle, 'quest');
-        const finished = completedQuest as Quest;
+      if (completedTask) {
+        playSoftChime(current.nudgeSettings.chimeStyle, 'task');
+        const finished = completedTask as Task;
         setActiveNudge({
           id: makeId('win'),
-          kind: 'celebration',
-          title:
-            finished.tier === 'boss'
-              ? `Boss Defeated (+${finished.xpReward} XP)`
-              : `Quest Complete (+${finished.xpReward} XP)`,
-          message: `"${finished.title}" is officially done.`,
+          kind: 'done',
+          title: finished.category === 'project' ? 'Project Complete' : 'Task Complete',
+          message: `"${finished.title}" is finished.`,
           createdAt: Date.now(),
           undoAction: {
             label: 'Undo step',
             kind: 'uncomplete-step',
-            questId,
+            taskId,
             stepId,
           },
         });
@@ -583,11 +534,11 @@ export default function App() {
   );
 
   const handleShrinkStep = useCallback(
-    async (questId: string, stepId: string) => {
+    async (taskId: string, stepId: string) => {
       touchActivity();
-      const targetQuest = stateRef.current.quests.find((q) => q.id === questId);
-      const targetStep = targetQuest?.microSteps.find((s) => s.id === stepId);
-      if (!targetQuest || !targetStep) return;
+      const targetTask = stateRef.current.tasks.find((t) => t.id === taskId);
+      const targetStep = targetTask?.microSteps.find((s) => s.id === stepId);
+      if (!targetTask || !targetStep) return;
 
       setShrinkingStepId(stepId);
       setShrinkError(null);
@@ -597,14 +548,14 @@ export default function App() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            questTitle: targetQuest.title,
+            taskTitle: targetTask.title,
             stepLabel: targetStep.label,
           }),
         });
         const data = await res.json();
         if (!res.ok) {
           setShrinkError({
-            questId,
+            taskId,
             stepId,
             message: data?.error || 'Could not shrink that step right now.',
           });
@@ -622,7 +573,7 @@ export default function App() {
 
         if (tinySteps.length === 0) {
           setShrinkError({
-            questId,
+            taskId,
             stepId,
             message: 'AI did not return smaller steps. Try editing the step manually.',
           });
@@ -631,24 +582,22 @@ export default function App() {
 
         setState((prev) => ({
           ...prev,
-          quests: prev.quests.map((q) => {
-            if (q.id !== questId) return q;
-            const idx = q.microSteps.findIndex((s) => s.id === stepId);
-            if (idx === -1) return q;
-            const nextSteps = [...q.microSteps];
+          tasks: prev.tasks.map((t) => {
+            if (t.id !== taskId) return t;
+            const idx = t.microSteps.findIndex((s) => s.id === stepId);
+            if (idx === -1) return t;
+            const nextSteps = [...t.microSteps];
             nextSteps.splice(idx, 1, ...tinySteps);
-            const updated: Quest = {
-              ...q,
+            return {
+              ...t,
               microSteps: nextSteps,
               lastTouchedAt: new Date().toISOString(),
             };
-            updated.bossCurrentHp = calculateBossHp(updated).currentHp;
-            return updated;
           }),
         }));
       } catch {
         setShrinkError({
-          questId,
+          taskId,
           stepId,
           message: 'Network error while contacting AI step helper.',
         });
@@ -660,11 +609,11 @@ export default function App() {
   );
 
   const handleStuckRescue = useCallback(
-    async (questId: string, stepId: string, reason: StuckReason) => {
+    async (taskId: string, stepId: string, reason: StuckReason) => {
       touchActivity();
-      const targetQuest = stateRef.current.quests.find((q) => q.id === questId);
-      const targetStep = targetQuest?.microSteps.find((s) => s.id === stepId);
-      if (!targetQuest || !targetStep) return;
+      const targetTask = stateRef.current.tasks.find((t) => t.id === taskId);
+      const targetStep = targetTask?.microSteps.find((s) => s.id === stepId);
+      if (!targetTask || !targetStep) return;
 
       setShrinkingStepId(stepId);
       setShrinkError(null);
@@ -674,7 +623,7 @@ export default function App() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            questTitle: targetQuest.title,
+            taskTitle: targetTask.title,
             stepLabel: targetStep.label,
             reason,
           }),
@@ -682,7 +631,7 @@ export default function App() {
         const data = await res.json();
         if (!res.ok) {
           setShrinkError({
-            questId,
+            taskId,
             stepId,
             message: data?.error || 'Could not generate a stuck rescue right now.',
           });
@@ -703,26 +652,24 @@ export default function App() {
 
         setState((prev) => ({
           ...prev,
-          quests: prev.quests.map((q) => {
-            if (q.id !== questId) return q;
-            const idx = q.microSteps.findIndex((s) => s.id === stepId);
-            const nextSteps = [...q.microSteps];
+          tasks: prev.tasks.map((t) => {
+            if (t.id !== taskId) return t;
+            const idx = t.microSteps.findIndex((s) => s.id === stepId);
+            const nextSteps = [...t.microSteps];
             if (idx !== -1 && rescuedSteps.length > 0) {
               nextSteps.splice(idx, 1, ...rescuedSteps);
             }
             const nextNotes = starterDraft
-              ? q.notes
-                ? `${q.notes}\nStarter draft: ${starterDraft}`
+              ? t.notes
+                ? `${t.notes}\nStarter draft: ${starterDraft}`
                 : `Starter draft: ${starterDraft}`
-              : q.notes;
-            const updated: Quest = {
-              ...q,
+              : t.notes;
+            return {
+              ...t,
               notes: nextNotes,
               microSteps: nextSteps,
               lastTouchedAt: new Date().toISOString(),
             };
-            updated.bossCurrentHp = calculateBossHp(updated).currentHp;
-            return updated;
           }),
         }));
 
@@ -730,13 +677,13 @@ export default function App() {
         setActiveNudge({
           id: makeId('rescue'),
           kind: 'info',
-          title: reason === 'unclear' ? 'Starter draft ready' : 'Gentle rescue steps added',
+          title: reason === 'unclear' ? 'Starter draft ready' : 'Smaller steps added',
           message: starterDraft ? `${reframe} Starter: "${starterDraft}"` : reframe,
           createdAt: Date.now(),
         });
       } catch {
         setShrinkError({
-          questId,
+          taskId,
           stepId,
           message: 'Network error while contacting AI rescue helper.',
         });
@@ -748,15 +695,15 @@ export default function App() {
   );
 
   const handleStartFocus = useCallback(
-    (questId?: string, stepId?: string, presetMinutes?: number, autoRun = true) => {
+    (taskId?: string, stepId?: string, presetMinutes?: number, autoRun = true) => {
       touchActivity();
       const current = stateRef.current;
-      const targetQuest = questId
-        ? current.quests.find((q) => q.id === questId)
-        : dailyQuests[0] ?? activeBosses[0] ?? activeQuests[0];
+      const targetTask = taskId
+        ? current.tasks.find((t) => t.id === taskId)
+        : dailyTasks[0] ?? activeProjects[0] ?? activeTasks[0];
       const targetStep =
-        targetQuest?.microSteps.find((s) => s.id === stepId && !s.done) ??
-        targetQuest?.microSteps.find((s) => !s.done);
+        targetTask?.microSteps.find((s) => s.id === stepId && !s.done) ??
+        targetTask?.microSteps.find((s) => !s.done);
 
       const mins = presetMinutes ?? (targetStep ? Math.max(5, Math.min(25, targetStep.minutes)) : 15);
       const roundedPreset =
@@ -772,7 +719,7 @@ export default function App() {
       setFocus((prev) => ({
         ...prev,
         mode: 'focus',
-        activeQuestId: targetQuest?.id ?? null,
+        activeTaskId: targetTask?.id ?? null,
         activeStepId: targetStep?.id ?? null,
         durationSeconds: secs,
         remainingSeconds: secs,
@@ -783,12 +730,12 @@ export default function App() {
       }));
       setActiveTab('focus');
     },
-    [activeBosses, activeQuests, dailyQuests, touchActivity]
+    [activeProjects, activeTasks, dailyTasks, touchActivity]
   );
 
   const handleQuickSprint = useCallback(
-    (questId: string, stepId: string, minutes: number, modeLabel?: string) => {
-      handleStartFocus(questId, stepId, minutes, true);
+    (taskId: string, stepId: string, minutes: number, modeLabel?: string) => {
+      handleStartFocus(taskId, stepId, minutes, true);
       if (modeLabel) {
         setActiveNudge({
           id: makeId('sprint'),
@@ -803,36 +750,34 @@ export default function App() {
   );
 
   const handleAddStep = useCallback(
-    (questId: string, label: string, minutes: number) => {
+    (taskId: string, label: string, minutes: number) => {
       touchActivity();
       setState((prev) => ({
         ...prev,
-        quests: prev.quests.map((q) => {
-          if (q.id !== questId) return q;
-          const updated: Quest = {
-            ...q,
-            microSteps: [...q.microSteps, { id: makeId('step'), label, minutes, done: false }],
-            estimatedMinutes: q.estimatedMinutes + minutes,
+        tasks: prev.tasks.map((t) => {
+          if (t.id !== taskId) return t;
+          return {
+            ...t,
+            microSteps: [...t.microSteps, { id: makeId('step'), label, minutes, done: false }],
+            estimatedMinutes: t.estimatedMinutes + minutes,
             lastTouchedAt: new Date().toISOString(),
           };
-          updated.bossCurrentHp = calculateBossHp(updated).currentHp;
-          return updated;
         }),
       }));
     },
     [touchActivity]
   );
 
-  const handleUpdateQuest = useCallback(
+  const handleUpdateTask = useCallback(
     (
-      questId: string,
-      patch: Partial<Pick<Quest, 'title' | 'notes' | 'dueLabel' | 'recurrence' | 'energyLevel'>>
+      taskId: string,
+      patch: Partial<Pick<Task, 'title' | 'notes' | 'dueLabel' | 'recurrence' | 'energyLevel'>>
     ) => {
       touchActivity();
       setState((prev) => ({
         ...prev,
-        quests: prev.quests.map((q) =>
-          q.id === questId ? { ...q, ...patch, lastTouchedAt: new Date().toISOString() } : q
+        tasks: prev.tasks.map((t) =>
+          t.id === taskId ? { ...t, ...patch, lastTouchedAt: new Date().toISOString() } : t
         ),
       }));
     },
@@ -840,18 +785,18 @@ export default function App() {
   );
 
   const handleUpdateStep = useCallback(
-    (questId: string, stepId: string, label: string, minutes: number) => {
+    (taskId: string, stepId: string, label: string, minutes: number) => {
       touchActivity();
       setState((prev) => ({
         ...prev,
-        quests: prev.quests.map((q) => {
-          if (q.id !== questId) return q;
-          const nextSteps = q.microSteps.map((s) =>
+        tasks: prev.tasks.map((t) => {
+          if (t.id !== taskId) return t;
+          const nextSteps = t.microSteps.map((s) =>
             s.id === stepId ? { ...s, label, minutes } : s
           );
           const totalMins = nextSteps.reduce((sum, s) => sum + s.minutes, 0);
           return {
-            ...q,
+            ...t,
             microSteps: nextSteps,
             estimatedMinutes: totalMins,
             lastTouchedAt: new Date().toISOString(),
@@ -863,22 +808,20 @@ export default function App() {
   );
 
   const handleDeleteStep = useCallback(
-    (questId: string, stepId: string) => {
+    (taskId: string, stepId: string) => {
       touchActivity();
       setState((prev) => ({
         ...prev,
-        quests: prev.quests.map((q) => {
-          if (q.id !== questId || q.microSteps.length <= 1) return q;
-          const nextSteps = q.microSteps.filter((s) => s.id !== stepId);
+        tasks: prev.tasks.map((t) => {
+          if (t.id !== taskId || t.microSteps.length <= 1) return t;
+          const nextSteps = t.microSteps.filter((s) => s.id !== stepId);
           const totalMins = nextSteps.reduce((sum, s) => sum + s.minutes, 0);
-          const updated: Quest = {
-            ...q,
+          return {
+            ...t,
             microSteps: nextSteps,
             estimatedMinutes: totalMins,
             lastTouchedAt: new Date().toISOString(),
           };
-          updated.bossCurrentHp = calculateBossHp(updated).currentHp;
-          return updated;
         }),
       }));
     },
@@ -886,19 +829,19 @@ export default function App() {
   );
 
   const handleMoveStepToTop = useCallback(
-    (questId: string, stepId: string) => {
+    (taskId: string, stepId: string) => {
       touchActivity();
       setState((prev) => ({
         ...prev,
-        quests: prev.quests.map((q) => {
-          if (q.id !== questId) return q;
-          const idx = q.microSteps.findIndex((s) => s.id === stepId);
-          if (idx <= 0) return q;
-          const copy = [...q.microSteps];
+        tasks: prev.tasks.map((t) => {
+          if (t.id !== taskId) return t;
+          const idx = t.microSteps.findIndex((s) => s.id === stepId);
+          if (idx <= 0) return t;
+          const copy = [...t.microSteps];
           const [picked] = copy.splice(idx, 1);
           copy.unshift(picked);
           return {
-            ...q,
+            ...t,
             microSteps: copy,
             lastTouchedAt: new Date().toISOString(),
           };
@@ -909,26 +852,23 @@ export default function App() {
   );
 
   const handleQuickCatch = useCallback(
-    (title: string): QuestTier => {
+    (title: string): TaskCategory => {
       touchActivity();
       const nowIso = new Date().toISOString();
       const current = stateRef.current;
-      const cap = current.hero.bareMinimumMode ? 1 : 3;
-      const currentDailyCount = current.quests.filter(
-        (q) => q.status === 'active' && q.tier === 'daily'
+      const cap = current.profile.bareMinimumMode ? 1 : 3;
+      const currentDailyCount = current.tasks.filter(
+        (t) => t.status === 'active' && t.category === 'daily'
       ).length;
-      const tier: QuestTier = currentDailyCount < cap ? 'daily' : 'side';
+      const category: TaskCategory = currentDailyCount < cap ? 'daily' : 'later';
 
-      const newQuest: Quest = {
-        id: makeId('quest'),
+      const newTask: Task = {
+        id: makeId('task'),
         title,
         notes: '',
-        tier,
+        category,
         status: 'active',
         estimatedMinutes: 10,
-        xpReward: tier === 'daily' ? 95 : 60,
-        bossMaxHp: 100,
-        bossCurrentHp: 100,
         energyLevel: 'low',
         recurrence: 'none',
         timeBlock: 'anytime',
@@ -946,10 +886,10 @@ export default function App() {
 
       setState((prev) => ({
         ...prev,
-        quests: [newQuest, ...prev.quests],
+        tasks: [newTask, ...prev.tasks],
       }));
       playSoftChime(current.nudgeSettings.chimeStyle, 'step');
-      return tier;
+      return category;
     },
     [touchActivity]
   );
@@ -958,16 +898,13 @@ export default function App() {
     (thought: string) => {
       touchActivity();
       const nowIso = new Date().toISOString();
-      const parked: Quest = {
-        id: makeId('quest'),
+      const parked: Task = {
+        id: makeId('task'),
         title: thought,
-        notes: 'Parked during a Focus Sprint so you could stay in flow.',
-        tier: 'side',
+        notes: 'Parked during a Focus session so you could stay in flow.',
+        category: 'later',
         status: 'active',
         estimatedMinutes: 5,
-        xpReward: 60,
-        bossMaxHp: 100,
-        bossCurrentHp: 100,
         energyLevel: 'low',
         recurrence: 'none',
         timeBlock: 'anytime',
@@ -982,27 +919,27 @@ export default function App() {
           },
         ],
       };
-      setState((prev) => ({ ...prev, quests: [parked, ...prev.quests] }));
+      setState((prev) => ({ ...prev, tasks: [parked, ...prev.tasks] }));
     },
     [touchActivity]
   );
 
   const handleCommitBrainDump = useCallback(
-    (drafts: BrainDumpDraftQuest[]) => {
+    (drafts: BrainDumpDraftTask[]) => {
       touchActivity();
       const nowIso = new Date().toISOString();
       const current = stateRef.current;
-      const cap = current.hero.bareMinimumMode ? 1 : 3;
+      const cap = current.profile.bareMinimumMode ? 1 : 3;
 
-      let currentDailyCount = current.quests.filter(
-        (q) => q.status === 'active' && q.tier === 'daily'
+      let currentDailyCount = current.tasks.filter(
+        (t) => t.status === 'active' && t.category === 'daily'
       ).length;
 
-      const created: Quest[] = drafts.map((d) => {
-        let assignedTier: QuestTier = d.tier;
-        if (assignedTier === 'daily') {
+      const created: Task[] = drafts.map((d) => {
+        let assignedCategory: TaskCategory = d.category;
+        if (assignedCategory === 'daily') {
           if (currentDailyCount >= cap) {
-            assignedTier = 'side';
+            assignedCategory = 'later';
           } else {
             currentDailyCount += 1;
           }
@@ -1016,15 +953,12 @@ export default function App() {
         }));
 
         return {
-          id: makeId('quest'),
+          id: makeId('task'),
           title: d.title.trim(),
           notes: d.notes.trim(),
-          tier: assignedTier,
+          category: assignedCategory,
           status: 'active',
           estimatedMinutes: steps.reduce((sum, s) => sum + s.minutes, 0) || d.estimatedMinutes,
-          xpReward: d.xpReward,
-          bossMaxHp: 100,
-          bossCurrentHp: 100,
           energyLevel: d.energyLevel || 'steady',
           recurrence: d.recurrence || 'none',
           dueLabel: d.dueLabel.trim() || undefined,
@@ -1035,41 +969,22 @@ export default function App() {
         };
       });
 
-      const archivistBonus = current.hero.heroClass === 'Archivist' ? 15 : 0;
-      const xpRes = applyXpGain(current.hero, archivistBonus);
-
-      const nextHero: HeroProfile = {
-        ...xpRes.updatedHero,
-        brainDumpsUsed: xpRes.updatedHero.brainDumpsUsed + 1,
-      };
-      nextHero.unlockedRelics = evaluateRelics(nextHero);
-
       setState({
         ...current,
-        hero: nextHero,
-        quests: [...created, ...current.quests],
+        tasks: [...created, ...current.tasks],
       });
 
-      playSoftChime(current.nudgeSettings.chimeStyle, xpRes.leveledUp ? 'levelup' : 'quest');
-      if (archivistBonus > 0) {
-        setActiveNudge({
-          id: makeId('archivist'),
-          kind: xpRes.leveledUp ? 'levelup' : 'celebration',
-          title: `Brain Dump Organized (+${archivistBonus} XP Archivist Perk)`,
-          message: `${created.length} clear ${created.length === 1 ? 'quest' : 'quests'} added to your board.`,
-          createdAt: Date.now(),
-        });
-      }
+      playSoftChime(current.nudgeSettings.chimeStyle, 'task');
       setActiveTab('today');
     },
     [touchActivity]
   );
 
-  const handleCreateQuest = useCallback(
+  const handleCreateTask = useCallback(
     (
       title: string,
       notes: string,
-      requestedTier: QuestTier,
+      requestedCategory: TaskCategory,
       stepLabels: string[],
       meta?: { dueLabel?: string; recurrence?: RecurrenceRule; energyLevel?: EnergyLevel }
     ) => {
@@ -1077,12 +992,12 @@ export default function App() {
       const nowIso = new Date().toISOString();
 
       setState((prev) => {
-        const cap = prev.hero.bareMinimumMode ? 1 : 3;
-        const currentDailyCount = prev.quests.filter(
-          (q) => q.status === 'active' && q.tier === 'daily'
+        const cap = prev.profile.bareMinimumMode ? 1 : 3;
+        const currentDailyCount = prev.tasks.filter(
+          (t) => t.status === 'active' && t.category === 'daily'
         ).length;
-        const tier: QuestTier =
-          requestedTier === 'daily' && currentDailyCount >= cap ? 'side' : requestedTier;
+        const category: TaskCategory =
+          requestedCategory === 'daily' && currentDailyCount >= cap ? 'later' : requestedCategory;
 
         const steps = stepLabels.map((label) => ({
           id: makeId('step'),
@@ -1091,16 +1006,13 @@ export default function App() {
           minutes: 5,
         }));
 
-        const newQuest: Quest = {
-          id: makeId('quest'),
+        const newTask: Task = {
+          id: makeId('task'),
           title,
           notes,
-          tier,
+          category,
           status: 'active',
           estimatedMinutes: steps.length * 5,
-          xpReward: tier === 'boss' ? 250 : tier === 'daily' ? 100 : 60,
-          bossMaxHp: 100,
-          bossCurrentHp: 100,
           energyLevel: meta?.energyLevel ?? 'steady',
           recurrence: meta?.recurrence ?? 'none',
           dueLabel: meta?.dueLabel,
@@ -1112,7 +1024,7 @@ export default function App() {
 
         return {
           ...prev,
-          quests: [newQuest, ...prev.quests],
+          tasks: [newTask, ...prev.tasks],
         };
       });
     },
@@ -1124,12 +1036,12 @@ export default function App() {
       touchActivity();
       const nowIso = new Date().toISOString();
       const current = stateRef.current;
-      const cap = current.hero.bareMinimumMode ? 1 : 3;
-      const currentDailyCount = current.quests.filter(
-        (q) => q.status === 'active' && q.tier === 'daily'
+      const cap = current.profile.bareMinimumMode ? 1 : 3;
+      const currentDailyCount = current.tasks.filter(
+        (t) => t.status === 'active' && t.category === 'daily'
       ).length;
-      const assignedTier: QuestTier =
-        tpl.tier === 'daily' && currentDailyCount >= cap ? 'side' : tpl.tier;
+      const assignedCategory: TaskCategory =
+        tpl.category === 'daily' && currentDailyCount >= cap ? 'later' : tpl.category;
 
       const steps = tpl.steps.map((s) => ({
         id: makeId('step'),
@@ -1138,16 +1050,13 @@ export default function App() {
         done: false,
       }));
 
-      const newQuest: Quest = {
-        id: makeId('quest'),
+      const newTask: Task = {
+        id: makeId('task'),
         title: tpl.name,
         notes: tpl.notes,
-        tier: assignedTier,
+        category: assignedCategory,
         status: 'active',
         estimatedMinutes: steps.reduce((acc, s) => acc + s.minutes, 0),
-        xpReward: assignedTier === 'boss' ? 250 : assignedTier === 'daily' ? 100 : 65,
-        bossMaxHp: 100,
-        bossCurrentHp: 100,
         energyLevel: tpl.energyLevel,
         recurrence: tpl.recurrence,
         timeBlock: tpl.timeBlock,
@@ -1156,7 +1065,7 @@ export default function App() {
         microSteps: steps,
       };
 
-      setState((prev) => ({ ...prev, quests: [newQuest, ...prev.quests] }));
+      setState((prev) => ({ ...prev, tasks: [newTask, ...prev.tasks] }));
       playSoftChime(current.nudgeSettings.chimeStyle, 'step');
       setActiveNudge({
         id: makeId('routine'),
@@ -1169,35 +1078,24 @@ export default function App() {
     [touchActivity]
   );
 
-  const handleChangeTier = useCallback(
-    (questId: string, newTier: QuestTier) => {
+  const handleChangeCategory = useCallback(
+    (taskId: string, newCategory: TaskCategory) => {
       touchActivity();
       setState((prev) => {
-        const cap = prev.hero.bareMinimumMode ? 1 : 3;
-        const currentDaily = prev.quests.filter(
-          (q) => q.status === 'active' && q.tier === 'daily' && q.id !== questId
+        const cap = prev.profile.bareMinimumMode ? 1 : 3;
+        const currentDaily = prev.tasks.filter(
+          (t) => t.status === 'active' && t.category === 'daily' && t.id !== taskId
         ).length;
-        if (newTier === 'daily' && currentDaily >= cap) {
+        if (newCategory === 'daily' && currentDaily >= cap) {
           return prev;
         }
         return {
           ...prev,
-          quests: prev.quests.map((q) => {
-            if (q.id !== questId) return q;
-            const updated: Quest = {
-              ...q,
-              tier: newTier,
-              xpReward:
-                newTier === 'boss'
-                  ? Math.max(q.xpReward, 250)
-                  : newTier === 'daily'
-                  ? Math.max(q.xpReward, 100)
-                  : q.xpReward,
-              lastTouchedAt: new Date().toISOString(),
-            };
-            updated.bossCurrentHp = calculateBossHp(updated).currentHp;
-            return updated;
-          }),
+          tasks: prev.tasks.map((t) =>
+            t.id === taskId
+              ? { ...t, category: newCategory, lastTouchedAt: new Date().toISOString() }
+              : t
+          ),
         };
       });
     },
@@ -1210,19 +1108,14 @@ export default function App() {
       const nowIso = new Date().toISOString();
       setState((prev) => ({
         ...prev,
-        quests: prev.quests.map((q) => {
-          if (q.id === promoteId) {
-            return {
-              ...q,
-              tier: 'daily',
-              xpReward: Math.max(q.xpReward, 100),
-              lastTouchedAt: nowIso,
-            };
+        tasks: prev.tasks.map((t) => {
+          if (t.id === promoteId) {
+            return { ...t, category: 'daily', lastTouchedAt: nowIso };
           }
-          if (q.id === demoteDailyId) {
-            return { ...q, tier: 'side', lastTouchedAt: nowIso };
+          if (t.id === demoteDailyId) {
+            return { ...t, category: 'later', lastTouchedAt: nowIso };
           }
-          return q;
+          return t;
         }),
       }));
       playSoftChime(stateRef.current.nudgeSettings.chimeStyle, 'step');
@@ -1230,54 +1123,55 @@ export default function App() {
     [touchActivity]
   );
 
-  const handleDeleteQuest = useCallback((questId: string) => {
-    const target = stateRef.current.quests.find((q) => q.id === questId);
+  const handleDeleteTask = useCallback((taskId: string) => {
+    const target = stateRef.current.tasks.find((t) => t.id === taskId);
     setState((prev) => ({
       ...prev,
-      quests: prev.quests.filter((q) => q.id !== questId),
+      tasks: prev.tasks.filter((t) => t.id !== taskId),
     }));
     if (target) {
       setActiveNudge({
         id: makeId('del'),
         kind: 'info',
-        title: 'Quest removed',
+        title: 'Task removed',
         message: `"${target.title}" was deleted.`,
         createdAt: Date.now(),
         undoAction: {
           label: 'Undo Delete',
-          kind: 'restore-quest',
-          questSnapshot: target,
+          kind: 'restore-task',
+          taskSnapshot: target,
         },
       });
     }
   }, []);
 
-  const handleUndo = useCallback((action: UndoAction) => {
-    if (action.kind === 'restore-quest' && action.questSnapshot) {
-      const restored = action.questSnapshot;
-      setState((prev) => ({
-        ...prev,
-        quests: prev.quests.some((q) => q.id === restored.id)
-          ? prev.quests
-          : [restored, ...prev.quests],
-      }));
-    } else if (action.kind === 'uncomplete-step' && action.questId && action.stepId) {
-      handleToggleStep(action.questId, action.stepId);
-    }
-  }, [handleToggleStep]);
+  const handleUndo = useCallback(
+    (action: UndoAction) => {
+      if (action.kind === 'restore-task' && action.taskSnapshot) {
+        const restored = action.taskSnapshot;
+        setState((prev) => ({
+          ...prev,
+          tasks: prev.tasks.some((t) => t.id === restored.id)
+            ? prev.tasks
+            : [restored, ...prev.tasks],
+        }));
+      } else if (action.kind === 'uncomplete-step' && action.taskId && action.stepId) {
+        handleToggleStep(action.taskId, action.stepId);
+      }
+    },
+    [handleToggleStep]
+  );
 
-  const handleReopenQuest = useCallback((questId: string) => {
+  const handleReopenTask = useCallback((taskId: string) => {
     setState((prev) => ({
       ...prev,
-      quests: prev.quests.map((q) => {
-        if (q.id !== questId) return q;
-        const resetSteps = q.microSteps.map((s) => ({ ...s, done: false }));
+      tasks: prev.tasks.map((t) => {
+        if (t.id !== taskId) return t;
+        const resetSteps = t.microSteps.map((s) => ({ ...s, done: false }));
         return {
-          ...q,
+          ...t,
           status: 'active',
           completedAt: undefined,
-          completionRewardClaimed: false,
-          bossCurrentHp: q.bossMaxHp || 100,
           microSteps: resetSteps,
           lastTouchedAt: new Date().toISOString(),
         };
@@ -1288,14 +1182,14 @@ export default function App() {
   const handleClearSamples = useCallback(() => {
     setState((prev) => ({
       ...prev,
-      quests: prev.quests.filter((q) => !q.isStarterSample),
+      tasks: prev.tasks.filter((t) => !t.isStarterSample),
     }));
   }, []);
 
-  const handleUpdateHero = useCallback((patch: Partial<HeroProfile>) => {
+  const handleUpdateProfile = useCallback((patch: Partial<UserProfile>) => {
     setState((prev) => ({
       ...prev,
-      hero: { ...prev.hero, ...patch },
+      profile: { ...prev.profile, ...patch },
     }));
   }, []);
 
@@ -1307,23 +1201,14 @@ export default function App() {
   }, []);
 
   const handleCompleteWindDown = useCallback(() => {
-    const current = stateRef.current;
-    const streaked = markDailyActionForStreak(current.hero);
-    const { updatedHero } = applyXpGain(streaked, 15);
-    const nextHero: HeroProfile = {
-      ...updatedHero,
-      windDownsCompleted: updatedHero.windDownsCompleted + 1,
-    };
-    nextHero.unlockedRelics = evaluateRelics(nextHero);
-    setState({ ...current, hero: nextHero });
-    playSoftChime(current.nudgeSettings.chimeStyle, 'quest');
+    playSoftChime(stateRef.current.nudgeSettings.chimeStyle, 'task');
   }, []);
 
   const handleSnoozeNudge = useCallback(() => {
-    if (activeNudge?.questId) {
+    if (activeNudge?.taskId) {
       const key = activeNudge.stepId
-        ? `${activeNudge.questId}:${activeNudge.stepId}`
-        : activeNudge.questId;
+        ? `${activeNudge.taskId}:${activeNudge.stepId}`
+        : activeNudge.taskId;
       snoozeCountsRef.current[key] = (snoozeCountsRef.current[key] ?? 0) + 1;
     }
     snoozeUntilRef.current = Date.now() + 15 * 60 * 1000;
@@ -1339,11 +1224,11 @@ export default function App() {
         <Sidebar
           activeTab={activeTab}
           onSelectTab={setActiveTab}
-          hero={state.hero}
-          dailyActiveCount={Math.min(dailyQuests.length, dailyCap)}
+          profile={state.profile}
+          dailyActiveCount={Math.min(dailyTasks.length, dailyCap)}
           dailyCap={dailyCap}
-          bossActiveCount={activeBosses.length}
-          totalActiveCount={activeQuests.length}
+          projectsActiveCount={activeProjects.length}
+          totalActiveCount={activeTasks.length}
           focus={focus}
           mobileOpen={mobileMenuOpen}
           onCloseMobile={() => setMobileMenuOpen(false)}
@@ -1365,7 +1250,7 @@ export default function App() {
                 <Menu className="w-5 h-5" />
               </button>
               <div className="flex items-center gap-2 text-sm min-w-0">
-                <span className="hidden sm:inline text-umber whitespace-nowrap">Hearthquest</span>
+                <span className="hidden sm:inline text-umber whitespace-nowrap">Hearth</span>
                 <span className="hidden sm:inline text-stone-strong" aria-hidden="true">/</span>
                 <span className="font-semibold text-ink truncate">{VIEW_LABELS[activeTab]}</span>
               </div>
@@ -1389,12 +1274,12 @@ export default function App() {
         <main className="flex-1 w-full max-w-[1060px] mx-auto px-5 sm:px-8 pt-6 sm:pt-8 pb-24 lg:pb-10">
           {activeTab === 'today' && (
             <TodayView
-              hero={state.hero}
-              dailyQuests={dailyQuests}
+              profile={state.profile}
+              dailyTasks={dailyTasks}
               dailyCap={dailyCap}
-              activeBoss={activeBosses[0] ?? null}
-              activeQuests={activeQuests}
-              sideQuestsCount={sideQuestsCount}
+              activeProject={activeProjects[0] ?? null}
+              activeTasks={activeTasks}
+              laterTasksCount={laterTasksCount}
               hasStarterSamples={hasStarterSamples}
               shrinkingStepId={shrinkingStepId}
               shrinkError={shrinkError}
@@ -1405,36 +1290,36 @@ export default function App() {
               }}
               onOpenWindDown={() => setWindDownOpen(true)}
               onSetEnergy={(energy: EnergyLevel) =>
-                handleUpdateHero({
+                handleUpdateProfile({
                   currentEnergy: energy,
-                  bareMinimumMode: energy === 'low' ? state.hero.bareMinimumMode : false,
+                  bareMinimumMode: energy === 'low' ? state.profile.bareMinimumMode : false,
                 })
               }
               onToggleBareMinimum={() =>
-                handleUpdateHero({ bareMinimumMode: !state.hero.bareMinimumMode })
+                handleUpdateProfile({ bareMinimumMode: !state.profile.bareMinimumMode })
               }
               onToggleStep={handleToggleStep}
               onShrinkStep={handleShrinkStep}
               onStuckRescue={handleStuckRescue}
               onQuickSprint={handleQuickSprint}
               onAddStep={handleAddStep}
-              onUpdateQuest={handleUpdateQuest}
+              onUpdateTask={handleUpdateTask}
               onUpdateStep={handleUpdateStep}
               onDeleteStep={handleDeleteStep}
               onMoveStepToTop={handleMoveStepToTop}
-              onStartFocus={(qId, sId) => handleStartFocus(qId, sId, undefined, true)}
-              onChangeTier={handleChangeTier}
+              onStartFocus={(tId, sId) => handleStartFocus(tId, sId, undefined, true)}
+              onChangeCategory={handleChangeCategory}
               onSwapIntoDaily={handleSwapIntoDaily}
-              onDeleteQuest={handleDeleteQuest}
+              onDeleteTask={handleDeleteTask}
               onClearSamples={handleClearSamples}
               onNavigate={setActiveTab}
             />
           )}
 
-          {activeTab === 'bosses' && (
-            <BossBattlesView
-              activeBosses={activeBosses}
-              defeatedBosses={defeatedBosses}
+          {activeTab === 'projects' && (
+            <ProjectsView
+              activeProjects={activeProjects}
+              completedProjects={completedProjects}
               shrinkingStepId={shrinkingStepId}
               shrinkError={shrinkError}
               onToggleStep={handleToggleStep}
@@ -1442,23 +1327,23 @@ export default function App() {
               onStuckRescue={handleStuckRescue}
               onQuickSprint={handleQuickSprint}
               onAddStep={handleAddStep}
-              onUpdateQuest={handleUpdateQuest}
+              onUpdateTask={handleUpdateTask}
               onUpdateStep={handleUpdateStep}
               onDeleteStep={handleDeleteStep}
               onMoveStepToTop={handleMoveStepToTop}
-              onChangeTier={handleChangeTier}
-              onDeleteQuest={handleDeleteQuest}
-              onStartFocus={(qId, sId) => handleStartFocus(qId, sId, undefined, true)}
-              onCreateBoss={(title, notes, steps, meta) =>
-                handleCreateQuest(title, notes, 'boss', steps, meta)
+              onChangeCategory={handleChangeCategory}
+              onDeleteTask={handleDeleteTask}
+              onStartFocus={(tId, sId) => handleStartFocus(tId, sId, undefined, true)}
+              onCreateProject={(title, notes, steps, meta) =>
+                handleCreateTask(title, notes, 'project', steps, meta)
               }
             />
           )}
 
-          {activeTab === 'quests' && (
-            <QuestLogView
-              quests={state.quests}
-              dailyQuests={dailyQuests.slice(0, dailyCap)}
+          {activeTab === 'tasks' && (
+            <TaskLogView
+              tasks={state.tasks}
+              dailyTasks={dailyTasks.slice(0, dailyCap)}
               dailyCap={dailyCap}
               shrinkingStepId={shrinkingStepId}
               shrinkError={shrinkError}
@@ -1467,16 +1352,16 @@ export default function App() {
               onStuckRescue={handleStuckRescue}
               onQuickSprint={handleQuickSprint}
               onAddStep={handleAddStep}
-              onUpdateQuest={handleUpdateQuest}
+              onUpdateTask={handleUpdateTask}
               onUpdateStep={handleUpdateStep}
               onDeleteStep={handleDeleteStep}
               onMoveStepToTop={handleMoveStepToTop}
-              onStartFocus={(qId, sId) => handleStartFocus(qId, sId, undefined, true)}
-              onChangeTier={handleChangeTier}
+              onStartFocus={(tId, sId) => handleStartFocus(tId, sId, undefined, true)}
+              onChangeCategory={handleChangeCategory}
               onSwapIntoDaily={handleSwapIntoDaily}
-              onDeleteQuest={handleDeleteQuest}
-              onReopenQuest={handleReopenQuest}
-              onCreateQuest={handleCreateQuest}
+              onDeleteTask={handleDeleteTask}
+              onReopenTask={handleReopenTask}
+              onCreateTask={handleCreateTask}
               onAddRoutineTemplate={handleAddRoutineTemplate}
               onOpenBrainDump={() => {
                 setBrainDumpAutoVoice(false);
@@ -1488,9 +1373,8 @@ export default function App() {
           {activeTab === 'focus' && (
             <FocusSanctuaryView
               focus={focus}
-              activeQuests={activeQuests}
-              dopamineMenu={state.hero.dopamineMenu}
-              sprintXpBonus={sprintXpBonus}
+              activeTasks={activeTasks}
+              breakMenu={state.profile.breakMenu}
               chimeStyle={state.nudgeSettings.chimeStyle}
               halfwayChime={state.nudgeSettings.halfwayChime}
               ambientSound={state.nudgeSettings.ambientSound}
@@ -1581,10 +1465,10 @@ export default function App() {
               onToggleZenMode={() =>
                 setFocus((prev) => ({ ...prev, isZenMode: !prev.isZenMode }))
               }
-              onSelectQuestStep={(qId, sId) =>
+              onSelectTaskStep={(tId, sId) =>
                 setFocus((prev) => ({
                   ...prev,
-                  activeQuestId: qId,
+                  activeTaskId: tId,
                   activeStepId: sId ?? null,
                 }))
               }
@@ -1607,12 +1491,12 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'hero' && (
-            <HeroAndNudgesView
-              hero={state.hero}
+          {activeTab === 'settings' && (
+            <SettingsAndInsightsView
+              profile={state.profile}
               nudgeSettings={state.nudgeSettings}
               fullState={state}
-              onUpdateHero={handleUpdateHero}
+              onUpdateProfile={handleUpdateProfile}
               onUpdateNudgeSettings={handleUpdateNudgeSettings}
               onTriggerTestNudge={() => triggerGentleNudge('checkin', true)}
               onImportState={(imported) => setState(normalizeAppState(imported))}
@@ -1626,33 +1510,33 @@ export default function App() {
       <BrainDumpModal
         isOpen={brainDumpOpen}
         autoStartVoice={brainDumpAutoVoice}
-        activeDailyCount={Math.min(dailyQuests.length, dailyCap)}
+        activeDailyCount={Math.min(dailyTasks.length, dailyCap)}
         dailyCap={dailyCap}
         onClose={() => {
           setBrainDumpOpen(false);
           setBrainDumpAutoVoice(false);
         }}
-        onCommitQuests={handleCommitBrainDump}
+        onCommitTasks={handleCommitBrainDump}
       />
 
-      {/* End-of-Day Campfire Wind-Down Modal */}
-      <CampfireWindDownModal
+      {/* End-of-Day Wind-Down Modal */}
+      <EveningWindDownModal
         isOpen={windDownOpen}
-        hero={state.hero}
-        unfinishedDailyQuests={dailyQuests}
+        profile={state.profile}
+        unfinishedDailyTasks={dailyTasks}
         onClose={() => setWindDownOpen(false)}
-        onParkToSide={(questId) => handleChangeTier(questId, 'side')}
+        onMoveToLater={(taskId) => handleChangeCategory(taskId, 'later')}
         onCompleteWindDown={handleCompleteWindDown}
       />
 
-      {/* Gentle Nudge, Undo & Level-Up Toast */}
+      {/* Gentle Nudge & Undo Toast */}
       <NudgeToast
         nudge={activeNudge}
         onDismiss={() => setActiveNudge(null)}
         onSnooze={handleSnoozeNudge}
-        onFocusNow={(qId, sId) => handleStartFocus(qId, sId, 5, true)}
+        onFocusNow={(tId, sId) => handleStartFocus(tId, sId, 5, true)}
         onShrinkStep={handleShrinkStep}
-        onSwapToSide={(qId) => handleChangeTier(qId, 'side')}
+        onMoveToLater={(tId) => handleChangeCategory(tId, 'later')}
         onUndo={handleUndo}
       />
     </div>

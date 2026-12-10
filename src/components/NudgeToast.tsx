@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react';
-import { ArrowDown, Award, Bell, Clock, RotateCcw, Scissors, Timer, X } from 'lucide-react';
+import { ArrowDown, Bell, CheckCircle2, Clock, RotateCcw, Scissors, Timer, X } from 'lucide-react';
 import type { ActiveNudge, UndoAction } from '../types';
 
 interface NudgeToastProps {
   nudge: ActiveNudge | null;
   onDismiss: () => void;
   onSnooze: () => void;
-  onFocusNow: (questId?: string, stepId?: string) => void;
-  onShrinkStep?: (questId: string, stepId: string) => void;
-  onSwapToSide?: (questId: string) => void;
+  onFocusNow: (taskId?: string, stepId?: string) => void;
+  onShrinkStep?: (taskId: string, stepId: string) => void;
+  onMoveToLater?: (taskId: string) => void;
   onUndo?: (action: UndoAction) => void;
 }
 
@@ -18,23 +18,23 @@ export function NudgeToast({
   onSnooze,
   onFocusNow,
   onShrinkStep,
-  onSwapToSide,
+  onMoveToLater,
   onUndo,
 }: NudgeToastProps) {
   const [hovered, setHovered] = useState(false);
 
-  const isTransient = nudge?.kind === 'celebration' || nudge?.kind === 'levelup' || nudge?.kind === 'info';
+  const isTransient = nudge?.kind === 'done' || nudge?.kind === 'info';
 
   useEffect(() => {
     if (!nudge || !isTransient || hovered) return;
-    const ms = nudge.undoAction ? 9000 : 6500;
+    const ms = nudge.undoAction ? 9000 : 6000;
     const timer = window.setTimeout(onDismiss, ms);
     return () => window.clearTimeout(timer);
   }, [nudge, isTransient, hovered, onDismiss]);
 
   if (!nudge) return null;
 
-  const isCelebration = nudge.kind === 'levelup' || nudge.kind === 'celebration' || nudge.kind === 'info';
+  const isPassive = nudge.kind === 'done' || nudge.kind === 'info';
 
   return (
     <div
@@ -47,14 +47,10 @@ export function NudgeToast({
       <div className="flex items-start gap-3">
         <div
           className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
-            nudge.kind === 'levelup'
-              ? 'bg-ochre-soft text-ochre'
-              : nudge.kind === 'celebration' || nudge.kind === 'info'
-              ? 'bg-sage-soft text-sage'
-              : 'bg-linen text-sage-dark'
+            isPassive ? 'bg-sage-soft text-sage' : 'bg-linen text-sage-dark'
           }`}
         >
-          {isCelebration ? <Award className="w-4.5 h-4.5" /> : <Bell className="w-4.5 h-4.5" />}
+          {isPassive ? <CheckCircle2 className="w-4.5 h-4.5" /> : <Bell className="w-4.5 h-4.5" />}
         </div>
 
         <div className="flex-1 min-w-0">
@@ -71,11 +67,9 @@ export function NudgeToast({
               <X className="w-4 h-4" />
             </button>
           </div>
-          <p className="text-xs text-umber mt-1 leading-relaxed">
-            {nudge.message}
-          </p>
+          <p className="text-xs text-umber mt-1 leading-relaxed">{nudge.message}</p>
 
-          {/* Undo action on celebration / deletion toasts */}
+          {/* Undo action on completion / deletion toasts */}
           {nudge.undoAction && onUndo && (
             <div className="mt-3">
               <button
@@ -93,12 +87,12 @@ export function NudgeToast({
           )}
 
           {/* Actionable Check-in / Idle Nudge Controls */}
-          {!isCelebration && (
+          {!isPassive && (
             <div className="flex flex-wrap items-center gap-2 mt-3">
               <button
                 type="button"
                 onClick={() => {
-                  onFocusNow(nudge.questId, nudge.stepId);
+                  onFocusNow(nudge.taskId, nudge.stepId);
                   onDismiss();
                 }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-sage text-white hover:bg-sage-dark transition-colors whitespace-nowrap"
@@ -107,11 +101,11 @@ export function NudgeToast({
                 <span>Focus 5 min</span>
               </button>
 
-              {nudge.questId && nudge.stepId && onShrinkStep && (
+              {nudge.taskId && nudge.stepId && onShrinkStep && (
                 <button
                   type="button"
                   onClick={() => {
-                    onShrinkStep(nudge.questId!, nudge.stepId!);
+                    onShrinkStep(nudge.taskId!, nudge.stepId!);
                     onDismiss();
                   }}
                   className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-stone-border text-ink hover:bg-linen transition-colors whitespace-nowrap"
@@ -121,17 +115,17 @@ export function NudgeToast({
                 </button>
               )}
 
-              {nudge.offerSwap && nudge.questId && onSwapToSide && (
+              {nudge.offerPark && nudge.taskId && onMoveToLater && (
                 <button
                   type="button"
                   onClick={() => {
-                    onSwapToSide(nudge.questId!);
+                    onMoveToLater(nudge.taskId!);
                     onDismiss();
                   }}
                   className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-stone-border text-ink hover:bg-linen transition-colors whitespace-nowrap"
                 >
                   <ArrowDown className="w-3.5 h-3.5" />
-                  <span>Park in Side</span>
+                  <span>Move to Later</span>
                 </button>
               )}
 
