@@ -22,7 +22,7 @@ interface ProjectsViewProps {
   onAddStep: (taskId: string, label: string, minutes: number) => void;
   onUpdateTask: (
     taskId: string,
-    patch: Partial<Pick<Task, 'title' | 'notes' | 'dueLabel' | 'recurrence' | 'energyLevel'>>
+    patch: Partial<Pick<Task, 'title' | 'notes' | 'dueLabel' | 'recurrence' | 'energyLevel' | 'timeBlock'>>
   ) => void;
   onUpdateStep: (taskId: string, stepId: string, label: string, minutes: number) => void;
   onDeleteStep: (taskId: string, stepId: string) => void;

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Menu, Sparkles } from 'lucide-react';
+import { Compass, Sparkles } from 'lucide-react';
 import type {
   ActiveNudge,
   AmbientSound,
@@ -14,18 +14,23 @@ import type {
   StuckReason,
   Task,
   TaskCategory,
+  TimeBlock,
   UndoAction,
   UserProfile,
   ViewTab,
 } from './types';
 import {
   createInitialState,
+  createSampleTasks,
+  getTodayDateString,
   isWithinQuietHours,
+  loadPersistedFocus,
   loadPersistedState,
   makeId,
   normalizeAppState,
   pickGentleNudgeCopy,
   rolloverStateForToday,
+  savePersistedFocus,
   savePersistedState,
 } from './lib/store';
 import {
@@ -66,8 +71,9 @@ export default function App() {
   const stateRef = useRef(state);
   stateRef.current = state;
 
+  const [focus, setFocus] = useState<FocusState>(() => loadPersistedFocus());
+
   const [activeTab, setActiveTab] = useState<ViewTab>('today');
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [brainDumpOpen, setBrainDumpOpen] = useState(false);
   const [brainDumpAutoVoice, setBrainDumpAutoVoice] = useState(false);
   const [windDownOpen, setWindDownOpen] = useState(false);
@@ -75,29 +81,22 @@ export default function App() {
   const [shrinkingStepId, setShrinkingStepId] = useState<string | null>(null);
   const [shrinkError, setShrinkError] = useState<ShrinkErrorState | null>(null);
 
-  const [focus, setFocus] = useState<FocusState>({
-    mode: 'focus',
-    activeTaskId: null,
-    activeStepId: null,
-    durationSeconds: 15 * 60,
-    remainingSeconds: 15 * 60,
-    endsAt: null,
-    elapsedFocusSeconds: 0,
-    isRunning: false,
-    halfwayChimePlayed: false,
-    isZenMode: false,
-  });
+  // Explicit session playback flag so browser autoplay blocks never leave UI lying about active sound
+  const [isAmbientPlaying, setIsAmbientPlaying] = useState(false);
 
   const lastInteractionRef = useRef<number>(Date.now());
   const snoozeUntilRef = useRef<number>(0);
   const nudgeRotationRef = useRef<number>(0);
   const snoozeCountsRef = useRef<Record<string, number>>({});
-  const lastFocusTickRef = useRef<number>(Date.now());
 
-  // Persist to localStorage whenever state updates
+  // Persist app state & active focus timer cleanly to localStorage
   useEffect(() => {
     savePersistedState(state);
   }, [state]);
+
+  useEffect(() => {
+    savePersistedFocus(focus);
+  }, [focus]);
 
   // Automatic midnight rollover if tab stays open overnight
   useEffect(() => {
@@ -112,15 +111,7 @@ export default function App() {
     };
   }, []);
 
-  // Ambient Soundscape lifecycle
-  useEffect(() => {
-    if (state.nudgeSettings.ambientSound === 'off') {
-      stopAmbientSound();
-    } else {
-      startAmbientSound(state.nudgeSettings.ambientSound, state.nudgeSettings.ambientVolume);
-    }
-  }, [state.nudgeSettings.ambientSound, state.nudgeSettings.ambientVolume]);
-
+  // Stop ambient sound cleanly on unmount
   useEffect(() => {
     return () => {
       stopAmbientSound();
@@ -277,61 +268,42 @@ export default function App() {
     triggerGentleNudge,
   ]);
 
-  // Drift-Free Timestamp Focus / Break Countdown Ticker
+  // Drift-Free Timestamp Focus / Break Countdown Ticker (100% accurate wall-clock elapsed math)
   useEffect(() => {
     if (!focus.isRunning || !focus.endsAt) return;
-    lastFocusTickRef.current = Date.now();
 
     const syncClock = () => {
       const now = Date.now();
-      const deltaSec = Math.max(0, Math.round((now - lastFocusTickRef.current) / 1000));
-      lastFocusTickRef.current = now;
-
-      let shouldPlayHalfway = false;
-
       setFocus((prev) => {
         if (!prev.isRunning || !prev.endsAt) return prev;
         const nextRemaining = Math.max(0, Math.ceil((prev.endsAt - now) / 1000));
-        const nextElapsed =
-          prev.mode === 'focus' ? prev.elapsedFocusSeconds + deltaSec : prev.elapsedFocusSeconds;
 
         if (nextRemaining <= 0) {
+          const finalSegment =
+            prev.mode === 'focus' && prev.sessionStartedAt
+              ? Math.max(0, Math.round((prev.endsAt - prev.sessionStartedAt) / 1000))
+              : 0;
           return {
             ...prev,
             remainingSeconds: 0,
             endsAt: null,
-            elapsedFocusSeconds: nextElapsed,
+            sessionStartedAt: null,
+            accumulatedFocusSeconds: prev.accumulatedFocusSeconds + finalSegment,
             isRunning: false,
+            awaitingCheckIn: prev.mode === 'focus',
+            lastCompletedMinutes: Math.max(1, Math.round(prev.durationSeconds / 60)),
           };
         }
 
-        const halfPoint = Math.floor(prev.durationSeconds / 2);
-        const halfNow =
-          prev.mode === 'focus' &&
-          stateRef.current.nudgeSettings.halfwayChime &&
-          !prev.halfwayChimePlayed &&
-          prev.durationSeconds >= 120 &&
-          nextRemaining <= halfPoint;
-
-        if (halfNow) {
-          shouldPlayHalfway = true;
-        }
-
-        if (nextRemaining === prev.remainingSeconds && !halfNow && deltaSec === 0) {
+        if (nextRemaining === prev.remainingSeconds) {
           return prev;
         }
 
         return {
           ...prev,
           remainingSeconds: nextRemaining,
-          elapsedFocusSeconds: nextElapsed,
-          halfwayChimePlayed: prev.halfwayChimePlayed || halfNow,
         };
       });
-
-      if (shouldPlayHalfway) {
-        playSoftChime(stateRef.current.nudgeSettings.chimeStyle, 'halfway');
-      }
     };
 
     const interval = window.setInterval(syncClock, 500);
@@ -347,6 +319,32 @@ export default function App() {
     };
   }, [focus.isRunning, focus.endsAt]);
 
+  // Race-free Halfway Chime Effect (never depends on synchronous React updater mutation)
+  useEffect(() => {
+    if (
+      !focus.isRunning ||
+      focus.mode !== 'focus' ||
+      focus.halfwayChimePlayed ||
+      focus.durationSeconds < 120 ||
+      !state.nudgeSettings.halfwayChime
+    ) {
+      return;
+    }
+    const halfPoint = Math.floor(focus.durationSeconds / 2);
+    if (focus.remainingSeconds > 0 && focus.remainingSeconds <= halfPoint) {
+      playSoftChime(state.nudgeSettings.chimeStyle, 'halfway');
+      setFocus((prev) => (prev.halfwayChimePlayed ? prev : { ...prev, halfwayChimePlayed: true }));
+    }
+  }, [
+    focus.isRunning,
+    focus.mode,
+    focus.halfwayChimePlayed,
+    focus.durationSeconds,
+    focus.remainingSeconds,
+    state.nudgeSettings.halfwayChime,
+    state.nudgeSettings.chimeStyle,
+  ]);
+
   // Detect Focus Session or Guided Break completion
   const prevRemainingRef = useRef<number>(focus.remainingSeconds);
   useEffect(() => {
@@ -358,14 +356,14 @@ export default function App() {
         if (settings.browserNotificationsEnabled) {
           sendBrowserNotification(
             'Hearth · Break Complete',
-            'Welcome back. Ready for your next small step?'
+            'Welcome back. Ready to jump right back where you left off?'
           );
         }
         setActiveNudge({
           id: makeId('breakdone'),
           kind: 'info',
           title: 'Break complete — welcome back',
-          message: 'Hope that felt restorative. Pick one small step whenever you’re ready.',
+          message: 'Tap Resume Where I Left Off in Focus Timer whenever you’re ready.',
           createdAt: Date.now(),
         });
       } else {
@@ -401,7 +399,7 @@ export default function App() {
           id: makeId('done'),
           kind: 'done',
           title: `Focus session complete (${completedMins} min)`,
-          message: 'Nice steady focus. Check off your step or start a 3–5 minute guided break.',
+          message: 'Check in on your step or take a 3–5 minute guided break.',
           createdAt: Date.now(),
         });
       }
@@ -460,10 +458,12 @@ export default function App() {
         return updatedTask;
       });
 
+      let createdLogId: string | undefined;
       const newLogEntries = [...current.profile.todayLog];
       if (stepNowDone && toggledStepLabel) {
+        createdLogId = makeId('log');
         newLogEntries.unshift({
-          id: makeId('log'),
+          id: createdLogId,
           label: completedTask
             ? `Finished "${toggledTaskTitle}"`
             : `${toggledStepLabel} (${toggledTaskTitle})`,
@@ -505,7 +505,11 @@ export default function App() {
       });
 
       if (stepNowDone && actualMinutes) {
-        setFocus((prev) => ({ ...prev, elapsedFocusSeconds: 0 }));
+        setFocus((prev) => ({
+          ...prev,
+          accumulatedFocusSeconds: 0,
+          sessionStartedAt: prev.isRunning ? Date.now() : null,
+        }));
       }
 
       delete snoozeCountsRef.current[`${taskId}:${stepId}`];
@@ -524,6 +528,9 @@ export default function App() {
             kind: 'uncomplete-step',
             taskId,
             stepId,
+            wasTaskCompleted: true,
+            wasProjectCompleted: finished.category === 'project',
+            logEntryId: createdLogId,
           },
         });
       } else if (stepNowDone) {
@@ -715,6 +722,7 @@ export default function App() {
           ? 15
           : 25;
       const secs = roundedPreset * 60;
+      const now = Date.now();
 
       setFocus((prev) => ({
         ...prev,
@@ -723,10 +731,12 @@ export default function App() {
         activeStepId: targetStep?.id ?? null,
         durationSeconds: secs,
         remainingSeconds: secs,
-        endsAt: autoRun ? Date.now() + secs * 1000 : null,
-        elapsedFocusSeconds: 0,
+        endsAt: autoRun ? now + secs * 1000 : null,
+        sessionStartedAt: autoRun ? now : null,
+        accumulatedFocusSeconds: 0,
         isRunning: autoRun,
         halfwayChimePlayed: false,
+        awaitingCheckIn: false,
       }));
       setActiveTab('focus');
     },
@@ -771,13 +781,41 @@ export default function App() {
   const handleUpdateTask = useCallback(
     (
       taskId: string,
-      patch: Partial<Pick<Task, 'title' | 'notes' | 'dueLabel' | 'recurrence' | 'energyLevel'>>
+      patch: Partial<Pick<Task, 'title' | 'notes' | 'dueLabel' | 'recurrence' | 'energyLevel' | 'timeBlock'>>
     ) => {
       touchActivity();
       setState((prev) => ({
         ...prev,
         tasks: prev.tasks.map((t) =>
           t.id === taskId ? { ...t, ...patch, lastTouchedAt: new Date().toISOString() } : t
+        ),
+      }));
+    },
+    [touchActivity]
+  );
+
+  const handleSaveResumeNote = useCallback(
+    (taskId: string, note: string) => {
+      touchActivity();
+      setState((prev) => ({
+        ...prev,
+        tasks: prev.tasks.map((t) =>
+          t.id === taskId
+            ? { ...t, resumeNote: note || undefined, lastTouchedAt: new Date().toISOString() }
+            : t
+        ),
+      }));
+    },
+    [touchActivity]
+  );
+
+  const handleRefreshStaleTask = useCallback(
+    (taskId: string) => {
+      touchActivity();
+      setState((prev) => ({
+        ...prev,
+        tasks: prev.tasks.map((t) =>
+          t.id === taskId ? { ...t, lastTouchedAt: new Date().toISOString() } : t
         ),
       }));
     },
@@ -886,6 +924,7 @@ export default function App() {
 
       setState((prev) => ({
         ...prev,
+        profile: { ...prev.profile, hasSeenWelcome: true },
         tasks: [newTask, ...prev.tasks],
       }));
       playSoftChime(current.nudgeSettings.chimeStyle, 'step');
@@ -893,6 +932,15 @@ export default function App() {
     },
     [touchActivity]
   );
+
+  const handleLoadSampleTasks = useCallback(() => {
+    touchActivity();
+    setState((prev) => ({
+      ...prev,
+      profile: { ...prev.profile, hasSeenWelcome: true },
+      tasks: [...createSampleTasks(), ...prev.tasks],
+    }));
+  }, [touchActivity]);
 
   const handleParkDistraction = useCallback(
     (thought: string) => {
@@ -919,7 +967,11 @@ export default function App() {
           },
         ],
       };
-      setState((prev) => ({ ...prev, tasks: [parked, ...prev.tasks] }));
+      setState((prev) => ({
+        ...prev,
+        profile: { ...prev.profile, hasSeenWelcome: true },
+        tasks: [parked, ...prev.tasks],
+      }));
     },
     [touchActivity]
   );
@@ -971,6 +1023,7 @@ export default function App() {
 
       setState({
         ...current,
+        profile: { ...current.profile, hasSeenWelcome: true },
         tasks: [...created, ...current.tasks],
       });
 
@@ -986,7 +1039,7 @@ export default function App() {
       notes: string,
       requestedCategory: TaskCategory,
       stepLabels: string[],
-      meta?: { dueLabel?: string; recurrence?: RecurrenceRule; energyLevel?: EnergyLevel }
+      meta?: { dueLabel?: string; recurrence?: RecurrenceRule; energyLevel?: EnergyLevel; timeBlock?: TimeBlock }
     ) => {
       touchActivity();
       const nowIso = new Date().toISOString();
@@ -1016,7 +1069,7 @@ export default function App() {
           energyLevel: meta?.energyLevel ?? 'steady',
           recurrence: meta?.recurrence ?? 'none',
           dueLabel: meta?.dueLabel,
-          timeBlock: 'anytime',
+          timeBlock: meta?.timeBlock ?? 'anytime',
           createdAt: nowIso,
           lastTouchedAt: nowIso,
           microSteps: steps,
@@ -1024,6 +1077,7 @@ export default function App() {
 
         return {
           ...prev,
+          profile: { ...prev.profile, hasSeenWelcome: true },
           tasks: [newTask, ...prev.tasks],
         };
       });
@@ -1065,7 +1119,11 @@ export default function App() {
         microSteps: steps,
       };
 
-      setState((prev) => ({ ...prev, tasks: [newTask, ...prev.tasks] }));
+      setState((prev) => ({
+        ...prev,
+        profile: { ...prev.profile, hasSeenWelcome: true },
+        tasks: [newTask, ...prev.tasks],
+      }));
       playSoftChime(current.nudgeSettings.chimeStyle, 'step');
       setActiveNudge({
         id: makeId('routine'),
@@ -1145,22 +1203,52 @@ export default function App() {
     }
   }, []);
 
-  const handleUndo = useCallback(
-    (action: UndoAction) => {
-      if (action.kind === 'restore-task' && action.taskSnapshot) {
-        const restored = action.taskSnapshot;
-        setState((prev) => ({
-          ...prev,
-          tasks: prev.tasks.some((t) => t.id === restored.id)
-            ? prev.tasks
-            : [restored, ...prev.tasks],
-        }));
-      } else if (action.kind === 'uncomplete-step' && action.taskId && action.stepId) {
-        handleToggleStep(action.taskId, action.stepId);
-      }
-    },
-    [handleToggleStep]
-  );
+  // Exact Undo rollback (restores deleted tasks OR cleanly reverses completion counters + todayLog)
+  const handleUndo = useCallback((action: UndoAction) => {
+    if (action.kind === 'restore-task' && action.taskSnapshot) {
+      const restored = action.taskSnapshot;
+      setState((prev) => ({
+        ...prev,
+        tasks: prev.tasks.some((t) => t.id === restored.id)
+          ? prev.tasks
+          : [restored, ...prev.tasks],
+      }));
+    } else if (action.kind === 'uncomplete-step' && action.taskId && action.stepId) {
+      const targetTaskId = action.taskId;
+      const targetStepId = action.stepId;
+      setState((prev) => ({
+        ...prev,
+        profile: {
+          ...prev.profile,
+          stepsCompletedToday: Math.max(0, prev.profile.stepsCompletedToday - 1),
+          tasksCompletedTotal: Math.max(
+            0,
+            prev.profile.tasksCompletedTotal - (action.wasTaskCompleted ? 1 : 0)
+          ),
+          projectsCompletedTotal: Math.max(
+            0,
+            prev.profile.projectsCompletedTotal - (action.wasProjectCompleted ? 1 : 0)
+          ),
+          todayLog: action.logEntryId
+            ? prev.profile.todayLog.filter((entry) => entry.id !== action.logEntryId)
+            : prev.profile.todayLog,
+        },
+        tasks: prev.tasks.map((t) => {
+          if (t.id !== targetTaskId) return t;
+          const nextSteps = t.microSteps.map((s) =>
+            s.id === targetStepId ? { ...s, done: false } : s
+          );
+          return {
+            ...t,
+            status: 'active',
+            completedAt: undefined,
+            microSteps: nextSteps,
+            lastTouchedAt: new Date().toISOString(),
+          };
+        }),
+      }));
+    }
+  }, []);
 
   const handleReopenTask = useCallback((taskId: string) => {
     setState((prev) => ({
@@ -1200,7 +1288,31 @@ export default function App() {
     }));
   }, []);
 
-  const handleCompleteWindDown = useCallback(() => {
+  const handleChangeAmbientSound = useCallback(
+    (sound: AmbientSound) => {
+      const vol = stateRef.current.nudgeSettings.ambientVolume;
+      if (sound === 'off') {
+        stopAmbientSound();
+        setIsAmbientPlaying(false);
+      } else {
+        startAmbientSound(sound, vol);
+        setIsAmbientPlaying(true);
+      }
+      handleUpdateNudgeSettings({ ambientSound: sound });
+    },
+    [handleUpdateNudgeSettings]
+  );
+
+  const handleCompleteWindDown = useCallback((note: string) => {
+    const today = getTodayDateString();
+    setState((prev) => ({
+      ...prev,
+      profile: {
+        ...prev.profile,
+        lastWindDownDate: today,
+        lastWindDownNote: note || prev.profile.lastWindDownNote,
+      },
+    }));
     playSoftChime(stateRef.current.nudgeSettings.chimeStyle, 'task');
   }, []);
 
@@ -1219,7 +1331,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex bg-cream text-ink">
-      {/* Workspace Sidebar + Mobile Bottom Nav */}
+      {/* Workspace Sidebar (desktop) + Bottom Nav (mobile, no duplicate drawer) */}
       {!hideChromeForZen && (
         <Sidebar
           activeTab={activeTab}
@@ -1230,8 +1342,6 @@ export default function App() {
           projectsActiveCount={activeProjects.length}
           totalActiveCount={activeTasks.length}
           focus={focus}
-          mobileOpen={mobileMenuOpen}
-          onCloseMobile={() => setMobileMenuOpen(false)}
         />
       )}
 
@@ -1240,20 +1350,11 @@ export default function App() {
         {/* Clean Single-Row Top Bar */}
         {!hideChromeForZen && (
           <header className="sticky top-0 z-30 h-16 px-5 sm:px-8 bg-cream/95 backdrop-blur-xs border-b border-stone-border flex items-center justify-between gap-6">
-            <div className="flex items-center gap-3 min-w-0">
-              <button
-                type="button"
-                onClick={() => setMobileMenuOpen(true)}
-                aria-label="Open navigation menu"
-                className="lg:hidden p-2 -ml-2 rounded-lg text-umber hover:text-ink hover:bg-linen transition-colors"
-              >
-                <Menu className="w-5 h-5" />
-              </button>
-              <div className="flex items-center gap-2 text-sm min-w-0">
-                <span className="hidden sm:inline text-umber whitespace-nowrap">Hearth</span>
-                <span className="hidden sm:inline text-stone-strong" aria-hidden="true">/</span>
-                <span className="font-semibold text-ink truncate">{VIEW_LABELS[activeTab]}</span>
-              </div>
+            <div className="flex items-center gap-2 text-sm min-w-0">
+              <Compass className="lg:hidden w-4.5 h-4.5 text-sage shrink-0" />
+              <span className="text-umber whitespace-nowrap">Hearth</span>
+              <span className="text-stone-strong" aria-hidden="true">/</span>
+              <span className="font-semibold text-ink truncate">{VIEW_LABELS[activeTab]}</span>
             </div>
 
             <button
@@ -1278,12 +1379,14 @@ export default function App() {
               dailyTasks={dailyTasks}
               dailyCap={dailyCap}
               activeProject={activeProjects[0] ?? null}
+              totalActiveProjects={activeProjects.length}
               activeTasks={activeTasks}
               laterTasksCount={laterTasksCount}
               hasStarterSamples={hasStarterSamples}
               shrinkingStepId={shrinkingStepId}
               shrinkError={shrinkError}
               onQuickCatch={handleQuickCatch}
+              onLoadSampleTasks={handleLoadSampleTasks}
               onOpenBrainDump={(autoVoice = false) => {
                 setBrainDumpAutoVoice(autoVoice);
                 setBrainDumpOpen(true);
@@ -1297,6 +1400,9 @@ export default function App() {
               }
               onToggleBareMinimum={() =>
                 handleUpdateProfile({ bareMinimumMode: !state.profile.bareMinimumMode })
+              }
+              onToggleOneThingMode={() =>
+                handleUpdateProfile({ oneThingMode: !state.profile.oneThingMode })
               }
               onToggleStep={handleToggleStep}
               onShrinkStep={handleShrinkStep}
@@ -1360,6 +1466,7 @@ export default function App() {
               onChangeCategory={handleChangeCategory}
               onSwapIntoDaily={handleSwapIntoDaily}
               onDeleteTask={handleDeleteTask}
+              onRefreshStaleTask={handleRefreshStaleTask}
               onReopenTask={handleReopenTask}
               onCreateTask={handleCreateTask}
               onAddRoutineTemplate={handleAddRoutineTemplate}
@@ -1379,22 +1486,37 @@ export default function App() {
               halfwayChime={state.nudgeSettings.halfwayChime}
               ambientSound={state.nudgeSettings.ambientSound}
               ambientVolume={state.nudgeSettings.ambientVolume}
+              isAmbientPlaying={isAmbientPlaying}
               shrinkingStepId={shrinkingStepId}
               shrinkError={shrinkError}
               onToggleRun={() =>
                 setFocus((prev) => {
+                  const now = Date.now();
                   if (prev.isRunning) {
                     const rem = prev.endsAt
-                      ? Math.max(0, Math.ceil((prev.endsAt - Date.now()) / 1000))
+                      ? Math.max(0, Math.ceil((prev.endsAt - now) / 1000))
                       : prev.remainingSeconds;
-                    return { ...prev, remainingSeconds: rem, endsAt: null, isRunning: false };
+                    const segment =
+                      prev.mode === 'focus' && prev.sessionStartedAt
+                        ? Math.max(0, Math.round((now - prev.sessionStartedAt) / 1000))
+                        : 0;
+                    return {
+                      ...prev,
+                      remainingSeconds: rem,
+                      endsAt: null,
+                      sessionStartedAt: null,
+                      accumulatedFocusSeconds: prev.accumulatedFocusSeconds + segment,
+                      isRunning: false,
+                    };
                   }
                   const nextRem = prev.remainingSeconds === 0 ? prev.durationSeconds : prev.remainingSeconds;
                   return {
                     ...prev,
                     remainingSeconds: nextRem,
-                    endsAt: Date.now() + nextRem * 1000,
+                    endsAt: now + nextRem * 1000,
+                    sessionStartedAt: prev.mode === 'focus' ? now : null,
                     isRunning: true,
+                    awaitingCheckIn: false,
                     halfwayChimePlayed: prev.remainingSeconds === 0 ? false : prev.halfwayChimePlayed,
                   };
                 })
@@ -1404,9 +1526,11 @@ export default function App() {
                   ...prev,
                   remainingSeconds: prev.durationSeconds,
                   endsAt: null,
-                  elapsedFocusSeconds: 0,
+                  sessionStartedAt: null,
+                  accumulatedFocusSeconds: 0,
                   isRunning: false,
                   halfwayChimePlayed: false,
+                  awaitingCheckIn: false,
                 }))
               }
               onSetDurationMinutes={(minutes) =>
@@ -1416,13 +1540,16 @@ export default function App() {
                   durationSeconds: minutes * 60,
                   remainingSeconds: minutes * 60,
                   endsAt: null,
-                  elapsedFocusSeconds: 0,
+                  sessionStartedAt: null,
+                  accumulatedFocusSeconds: 0,
                   isRunning: false,
                   halfwayChimePlayed: false,
+                  awaitingCheckIn: false,
                 }))
               }
               onExtendMinutes={(minutes) =>
                 setFocus((prev) => {
+                  const now = Date.now();
                   const addSecs = minutes * 60;
                   const nextRem = prev.remainingSeconds + addSecs;
                   return {
@@ -1430,13 +1557,16 @@ export default function App() {
                     mode: 'focus',
                     durationSeconds: prev.durationSeconds + addSecs,
                     remainingSeconds: nextRem,
-                    endsAt: Date.now() + nextRem * 1000,
+                    endsAt: now + nextRem * 1000,
+                    sessionStartedAt: prev.sessionStartedAt ?? now,
                     isRunning: true,
+                    awaitingCheckIn: false,
                   };
                 })
               }
               onStartBreak={(minutes, activity) =>
                 setFocus((prev) => {
+                  const now = Date.now();
                   const secs = minutes * 60;
                   return {
                     ...prev,
@@ -1444,24 +1574,37 @@ export default function App() {
                     activeBreakActivity: activity,
                     durationSeconds: secs,
                     remainingSeconds: secs,
-                    endsAt: Date.now() + secs * 1000,
+                    endsAt: now + secs * 1000,
+                    sessionStartedAt: null,
                     isRunning: true,
                     halfwayChimePlayed: true,
+                    awaitingCheckIn: false,
                   };
                 })
               }
-              onEndBreak={() =>
-                setFocus((prev) => ({
-                  ...prev,
-                  mode: 'focus',
-                  activeBreakActivity: undefined,
-                  durationSeconds: 15 * 60,
-                  remainingSeconds: 15 * 60,
-                  endsAt: null,
-                  isRunning: false,
-                  halfwayChimePlayed: false,
-                }))
+              onEndBreakAndResume={(autoRun) =>
+                setFocus((prev) => {
+                  const now = Date.now();
+                  const secs = 10 * 60;
+                  return {
+                    ...prev,
+                    mode: 'focus',
+                    activeBreakActivity: undefined,
+                    durationSeconds: secs,
+                    remainingSeconds: secs,
+                    endsAt: autoRun ? now + secs * 1000 : null,
+                    sessionStartedAt: autoRun ? now : null,
+                    accumulatedFocusSeconds: 0,
+                    isRunning: autoRun,
+                    halfwayChimePlayed: false,
+                    awaitingCheckIn: false,
+                  };
+                })
               }
+              onDismissCheckIn={() =>
+                setFocus((prev) => ({ ...prev, awaitingCheckIn: false }))
+              }
+              onSaveResumeNote={handleSaveResumeNote}
               onToggleZenMode={() =>
                 setFocus((prev) => ({ ...prev, isZenMode: !prev.isZenMode }))
               }
@@ -1481,9 +1624,7 @@ export default function App() {
                 handleUpdateNudgeSettings({ halfwayChime: !state.nudgeSettings.halfwayChime })
               }
               onChangeChimeStyle={(style) => handleUpdateNudgeSettings({ chimeStyle: style })}
-              onChangeAmbientSound={(sound: AmbientSound) =>
-                handleUpdateNudgeSettings({ ambientSound: sound })
-              }
+              onChangeAmbientSound={handleChangeAmbientSound}
               onChangeAmbientVolume={(vol: number) => {
                 setAmbientVolume(vol);
                 handleUpdateNudgeSettings({ ambientVolume: vol });
@@ -1500,7 +1641,11 @@ export default function App() {
               onUpdateNudgeSettings={handleUpdateNudgeSettings}
               onTriggerTestNudge={() => triggerGentleNudge('checkin', true)}
               onImportState={(imported) => setState(normalizeAppState(imported))}
-              onResetAll={() => setState(createInitialState())}
+              onResetAll={() => {
+                stopAmbientSound();
+                setIsAmbientPlaying(false);
+                setState(createInitialState(false));
+              }}
             />
           )}
         </main>

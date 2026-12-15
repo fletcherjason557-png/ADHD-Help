@@ -17,7 +17,7 @@ import type {
   TaskCategory,
   TimeBlock,
 } from '../types';
-import { makeId } from '../lib/store';
+import { buildOfflineBrainDumpDrafts, makeId } from '../lib/store';
 
 interface BrainDumpModalProps {
   isOpen: boolean;
@@ -769,6 +769,23 @@ export function BrainDumpModal({
                             <option value="high">High Focus</option>
                           </select>
                           <select
+                            aria-label="Time of day"
+                            value={draft.timeBlock}
+                            onChange={(e) =>
+                              updateDraftField(
+                                draft.tempId,
+                                'timeBlock',
+                                e.target.value as TimeBlock
+                              )
+                            }
+                            className="px-2 py-1 text-[11px] bg-paper border border-stone-border rounded-md text-ink"
+                          >
+                            <option value="anytime">Anytime</option>
+                            <option value="morning">Morning</option>
+                            <option value="afternoon">Afternoon</option>
+                            <option value="evening">Evening</option>
+                          </select>
+                          <select
                             aria-label="Recurrence"
                             value={draft.recurrence}
                             onChange={(e) =>
@@ -835,17 +852,37 @@ export function BrainDumpModal({
           {error && (
             <div
               role="alert"
-              className="p-3.5 rounded-xl bg-clay-soft border border-clay/25 text-sm text-clay-dark flex items-center justify-between gap-3"
+              className="p-3.5 rounded-xl bg-clay-soft border border-clay/25 text-sm text-clay-dark flex flex-col sm:flex-row sm:items-center justify-between gap-3"
             >
               <span>{error}</span>
               {dumpText.trim() && !isRecording && !isTranscribing && (
-                <button
-                  type="button"
-                  onClick={handleAnalyze}
-                  className="text-xs font-semibold underline shrink-0"
-                >
-                  Retry
-                </button>
+                <div className="flex items-center gap-3 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const offlineDrafts = buildOfflineBrainDumpDrafts(
+                        dumpText,
+                        activeDailyCount,
+                        dailyCap
+                      );
+                      setDrafts(offlineDrafts);
+                      setEncouragement(
+                        'Organized locally without AI—tweak any title, timing, or steps before adding.'
+                      );
+                      setError(null);
+                    }}
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-paper border border-clay/30 text-ink hover:bg-linen whitespace-nowrap"
+                  >
+                    Organize Locally
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleAnalyze}
+                    className="text-xs font-semibold underline shrink-0"
+                  >
+                    Retry AI
+                  </button>
+                </div>
               )}
             </div>
           )}

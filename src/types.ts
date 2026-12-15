@@ -28,6 +28,7 @@ export interface Task {
   id: string;
   title: string;
   notes: string;
+  resumeNote?: string;
   category: TaskCategory;
   status: TaskStatus;
   estimatedMinutes: number;
@@ -64,11 +65,15 @@ export interface UserProfile {
   focusMinutesToday: number;
   stepsCompletedToday: number;
   lastActiveDate: string;
+  lastWindDownDate?: string;
+  lastWindDownNote?: string;
   tasksCompletedTotal: number;
   projectsCompletedTotal: number;
   focusSprintsCompleted: number;
   currentEnergy: EnergyLevel;
   bareMinimumMode: boolean;
+  oneThingMode: boolean;
+  hasSeenWelcome: boolean;
   breakMenu: string[];
   todayLog: TodayLogEntry[];
   calibrationSamples: CalibrationSample[];
@@ -94,6 +99,9 @@ export interface UndoAction {
   taskSnapshot?: Task;
   taskId?: string;
   stepId?: string;
+  wasTaskCompleted?: boolean;
+  wasProjectCompleted?: boolean;
+  logEntryId?: string;
 }
 
 export interface ActiveNudge {
@@ -121,11 +129,14 @@ export interface FocusState {
   durationSeconds: number;
   remainingSeconds: number;
   endsAt: number | null;
-  elapsedFocusSeconds: number;
+  sessionStartedAt: number | null;
+  accumulatedFocusSeconds: number;
   isRunning: boolean;
   halfwayChimePlayed: boolean;
   isZenMode: boolean;
   activeBreakActivity?: string;
+  awaitingCheckIn?: boolean;
+  lastCompletedMinutes?: number;
 }
 
 export interface BrainDumpDraftTask {
