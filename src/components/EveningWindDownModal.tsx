@@ -8,7 +8,7 @@ interface EveningWindDownModalProps {
   unfinishedDailyTasks: Task[];
   onClose: () => void;
   onMoveToLater: (taskId: string) => void;
-  onCompleteWindDown: () => void;
+  onCompleteWindDown: (note: string) => void;
 }
 
 export function EveningWindDownModal({
@@ -20,6 +20,7 @@ export function EveningWindDownModal({
   onCompleteWindDown,
 }: EveningWindDownModalProps) {
   const [closedMessage, setClosedMessage] = useState(false);
+  const [closingNote, setClosingNote] = useState(profile.lastWindDownNote ?? '');
 
   useEffect(() => {
     if (!isOpen) {
@@ -36,7 +37,7 @@ export function EveningWindDownModal({
   if (!isOpen) return null;
 
   const handleFinish = () => {
-    onCompleteWindDown();
+    onCompleteWindDown(closingNote.trim());
     setClosedMessage(true);
     window.setTimeout(() => {
       onClose();
@@ -119,15 +120,13 @@ export function EveningWindDownModal({
 
               {/* Done Today List */}
               <section className="space-y-2.5">
-                <h3 className="font-display text-base font-semibold text-ink">
-                  Done Today
-                </h3>
+                <h3 className="font-display text-base font-semibold text-ink">Done Today</h3>
                 {profile.todayLog.length === 0 ? (
                   <p className="text-sm text-umber bg-cream/70 border border-stone-border rounded-xl p-4">
                     Showing up and checking in still counts. Even rough or foggy days deserve a calm close.
                   </p>
                 ) : (
-                  <ul className="bg-cream/60 border border-stone-border rounded-xl divide-y divide-stone-border/60 max-h-48 overflow-y-auto">
+                  <ul className="bg-cream/60 border border-stone-border rounded-xl divide-y divide-stone-border/60 max-h-44 overflow-y-auto">
                     {profile.todayLog.map((entry) => (
                       <li key={entry.id} className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs">
                         <span className="flex items-center gap-2 text-ink min-w-0">
@@ -192,6 +191,21 @@ export function EveningWindDownModal({
                     })}
                   </div>
                 )}
+              </section>
+
+              {/* Optional 1-line closing note */}
+              <section className="space-y-1.5">
+                <label htmlFor="winddown-note" className="block text-xs font-medium text-umber">
+                  One calm note to close today (optional)
+                </label>
+                <input
+                  id="winddown-note"
+                  type="text"
+                  value={closingNote}
+                  onChange={(e) => setClosingNote(e.target.value)}
+                  placeholder="e.g., Afternoon energy dipped, but I got the email out."
+                  className="w-full px-3.5 py-2 text-sm bg-cream border border-stone-border rounded-lg text-ink placeholder:text-umber/65"
+                />
               </section>
             </>
           )}

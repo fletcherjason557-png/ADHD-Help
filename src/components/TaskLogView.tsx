@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Plus, Repeat, Search, Sparkles } from 'lucide-react';
+import { Clock, Plus, Repeat, Search, Sparkles } from 'lucide-react';
 import type {
   EnergyLevel,
   RecurrenceRule,
@@ -8,8 +8,9 @@ import type {
   StuckReason,
   Task,
   TaskCategory,
+  TimeBlock,
 } from '../types';
-import { ROUTINE_TEMPLATES } from '../lib/store';
+import { ROUTINE_TEMPLATES, isStaleLaterTask } from '../lib/store';
 import { TaskCard } from './TaskCard';
 
 interface TaskLogViewProps {
@@ -25,7 +26,7 @@ interface TaskLogViewProps {
   onAddStep: (taskId: string, label: string, minutes: number) => void;
   onUpdateTask: (
     taskId: string,
-    patch: Partial<Pick<Task, 'title' | 'notes' | 'dueLabel' | 'recurrence' | 'energyLevel'>>
+    patch: Partial<Pick<Task, 'title' | 'notes' | 'dueLabel' | 'recurrence' | 'energyLevel' | 'timeBlock'>>
   ) => void;
   onUpdateStep: (taskId: string, stepId: string, label: string, minutes: number) => void;
   onDeleteStep: (taskId: string, stepId: string) => void;
@@ -34,13 +35,14 @@ interface TaskLogViewProps {
   onChangeCategory: (taskId: string, newCategory: TaskCategory) => void;
   onSwapIntoDaily: (promoteId: string, demoteDailyId: string) => void;
   onDeleteTask: (taskId: string) => void;
+  onRefreshStaleTask: (taskId: string) => void;
   onReopenTask: (taskId: string) => void;
   onCreateTask: (
     title: string,
     notes: string,
     category: TaskCategory,
     steps: string[],
-    meta?: { dueLabel?: string; recurrence?: RecurrenceRule; energyLevel?: EnergyLevel }
+    meta?: { dueLabel?: string; recurrence?: RecurrenceRule; energyLevel?: EnergyLevel; timeBlock?: TimeBlock }
   ) => void;
   onAddRoutineTemplate: (template: RoutineTemplate) => void;
   onOpenBrainDump: () => void;
@@ -68,6 +70,7 @@ export function TaskLogView({
   onChangeCategory,
   onSwapIntoDaily,
   onDeleteTask,
+  onRefreshStaleTask,
   onReopenTask,
   onCreateTask,
   onAddRoutineTemplate,
@@ -78,14 +81,21 @@ export function TaskLogView({
   const [searchQuery, setSearchQuery] = useState('');
   const [showManualForm, setShowManualForm] = useState(false);
   const [showRoutines, setShowRoutines] = useState(false);
+  const [showStaleReview, setShowStaleReview] = useState(false);
 
   const [title, setTitle] = useState('');
   const [notes, setNotes] = useState('');
   const [category, setCategory] = useState<TaskCategory>(dailyTasks.length < dailyCap ? 'daily' : 'later');
   const [energyLevel, setEnergyLevel] = useState<EnergyLevel>('steady');
   const [recurrence, setRecurrence] = useState<RecurrenceRule>('none');
+  const [timeBlock, setTimeBlock] = useState<TimeBlock>('anytime');
   const [dueLabel, setDueLabel] = useState('');
   const [stepsText, setStepsText] = useState('');
+
+  const staleLaterTasks = useMemo(
+    () => tasks.filter((t) => isStaleLaterTask(t)),
+    [tasks]
+  );
 
   const filteredTasks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -124,6 +134,7 @@ export function TaskLogView({
       {
         energyLevel,
         recurrence,
+        timeBlock,
         dueLabel: dueLabel.trim() || undefined,
       }
     );
@@ -131,6 +142,7 @@ export function TaskLogView({
     setNotes('');
     setDueLabel('');
     setRecurrence('none');
+    setTimeBlock('anytime');
     setEnergyLevel('steady');
     setStepsText('');
     setShowManualForm(false);
@@ -177,6 +189,57 @@ export function TaskLogView({
           </button>
         </div>
       </div>
+
+      {/* Gentle 14-Day Stale Backlog Pruning Banner */}
+      {staleLaterTasks.length > 0 && (
+        <section className="bg-ochre-soft/70 border border-ochre/30 rounded-xl p-4 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs text-ink">
+              <Clock className="w-4 h-4 text-ochre shrink-0" />
+              <span>
+                <strong>{staleLaterTasks.length}</strong>{' '}
+                {staleLaterTasks.length === 1 ? 'task has' : 'tasks have'} sat untouched in Later for 14+ days. Keep what still matters, or release the rest guilt-free.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowStaleReview((v) => !v)}
+              className="text-xs font-semibold text-ink underline underline-offset-2 self-start sm:self-center whitespace-nowrap"
+            >
+              {showStaleReview ? 'Hide review' : 'Review stale items'}
+            </button>
+          </div>
+
+          {showStaleReview && (
+            <div className="space-y-2 pt-2 border-t border-ochre/20">
+              {staleLaterTasks.map((t) => (
+                <div
+                  key={t.id}
+                  className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-paper border border-stone-border text-xs"
+                >
+                  <span className="font-medium text-ink truncate flex-1 min-w-0">{t.title}</span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onRefreshStaleTask(t.id)}
+                      className="px-2.5 py-1 rounded-md border border-stone-strong text-ink hover:bg-linen font-medium"
+                    >
+                      Keep
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteTask(t.id)}
+                      className="px-2.5 py-1 rounded-md text-clay hover:bg-clay-soft/60 font-semibold"
+                    >
+                      Release
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Routine Starter Packs */}
       {showRoutines && (
@@ -267,7 +330,24 @@ export function TaskLogView({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div>
+              <label htmlFor="manual-task-timeblock" className="block text-xs font-medium text-umber mb-1.5">
+                Time of Day
+              </label>
+              <select
+                id="manual-task-timeblock"
+                value={timeBlock}
+                onChange={(e) => setTimeBlock(e.target.value as TimeBlock)}
+                className="w-full px-3 py-2.5 text-sm bg-cream border border-stone-border rounded-lg text-ink"
+              >
+                <option value="anytime">Anytime</option>
+                <option value="morning">Morning</option>
+                <option value="afternoon">Afternoon</option>
+                <option value="evening">Evening</option>
+              </select>
+            </div>
+
             <div>
               <label htmlFor="manual-task-energy" className="block text-xs font-medium text-umber mb-1.5">
                 Energy Needed
@@ -278,7 +358,7 @@ export function TaskLogView({
                 onChange={(e) => setEnergyLevel(e.target.value as EnergyLevel)}
                 className="w-full px-3 py-2.5 text-sm bg-cream border border-stone-border rounded-lg text-ink"
               >
-                <option value="low">Low Fog (easy start)</option>
+                <option value="low">Low Fog</option>
                 <option value="steady">Steady</option>
                 <option value="high">High Focus</option>
               </select>
@@ -296,14 +376,14 @@ export function TaskLogView({
               >
                 <option value="none">One-time</option>
                 <option value="daily">Daily</option>
-                <option value="weekdays">Weekdays (Mon–Fri)</option>
+                <option value="weekdays">Weekdays</option>
                 <option value="weekly">Weekly</option>
               </select>
             </div>
 
             <div>
               <label htmlFor="manual-task-due" className="block text-xs font-medium text-umber mb-1.5">
-                Gentle due note (optional)
+                Due note (optional)
               </label>
               <input
                 id="manual-task-due"
@@ -466,6 +546,7 @@ export function TaskLogView({
               task={task}
               dailyTasks={dailyTasks}
               dailyCap={dailyCap}
+              defaultCollapsed={false}
               shrinkingStepId={shrinkingStepId}
               shrinkError={shrinkError}
               onToggleStep={onToggleStep}

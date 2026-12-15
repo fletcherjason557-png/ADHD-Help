@@ -1,10 +1,15 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUpToLine,
+  Bookmark,
   CalendarClock,
   Check,
+  ChevronDown,
+  ChevronUp,
+  Clock,
   FolderKanban,
+  MoreHorizontal,
   Pencil,
   Plus,
   Repeat,
@@ -19,12 +24,14 @@ import type {
   StuckReason,
   Task,
   TaskCategory,
+  TimeBlock,
 } from '../types';
 import { calculateTaskProgress } from '../lib/store';
 import { StuckRescuePopover } from './StuckRescuePopover';
 
 interface ProjectPanelProps {
   project: Task;
+  defaultCollapsed?: boolean;
   shrinkingStepId: string | null;
   shrinkError: ShrinkErrorState | null;
   onToggleStep: (taskId: string, stepId: string) => void;
@@ -34,7 +41,7 @@ interface ProjectPanelProps {
   onAddStep: (taskId: string, label: string, minutes: number) => void;
   onUpdateTask: (
     taskId: string,
-    patch: Partial<Pick<Task, 'title' | 'notes' | 'dueLabel' | 'recurrence' | 'energyLevel'>>
+    patch: Partial<Pick<Task, 'title' | 'notes' | 'dueLabel' | 'recurrence' | 'energyLevel' | 'timeBlock'>>
   ) => void;
   onUpdateStep: (taskId: string, stepId: string, label: string, minutes: number) => void;
   onDeleteStep: (taskId: string, stepId: string) => void;
@@ -44,8 +51,16 @@ interface ProjectPanelProps {
   onStartFocus: (taskId: string, stepId?: string) => void;
 }
 
+const TIME_BLOCK_LABELS: Record<TimeBlock, string> = {
+  anytime: '',
+  morning: 'Morning',
+  afternoon: 'Afternoon',
+  evening: 'Evening',
+};
+
 export function ProjectPanel({
   project,
+  defaultCollapsed = false,
   shrinkingStepId,
   shrinkError,
   onToggleStep,
@@ -61,10 +76,13 @@ export function ProjectPanel({
   onDeleteTask,
   onStartFocus,
 }: ProjectPanelProps) {
+  const [expanded, setExpanded] = useState(!defaultCollapsed);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
   const [addingStep, setAddingStep] = useState(false);
   const [newStepLabel, setNewStepLabel] = useState('');
   const [newStepMins, setNewStepMins] = useState(5);
-  const [confirmDelete, setConfirmDelete] = useState(false);
 
   const [editingProject, setEditingProject] = useState(false);
   const [editTitle, setEditTitle] = useState(project.title);
@@ -72,15 +90,43 @@ export function ProjectPanel({
   const [editDueLabel, setEditDueLabel] = useState(project.dueLabel ?? '');
   const [editRecurrence, setEditRecurrence] = useState<RecurrenceRule>(project.recurrence ?? 'none');
   const [editEnergy, setEditEnergy] = useState<EnergyLevel>(project.energyLevel ?? 'high');
+  const [editTimeBlock, setEditTimeBlock] = useState<TimeBlock>(project.timeBlock ?? 'anytime');
 
   const [editingStepId, setEditingStepId] = useState<string | null>(null);
   const [editStepLabel, setEditStepLabel] = useState('');
   const [editStepMins, setEditStepMins] = useState(5);
 
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+        setConfirmDelete(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMenuOpen(false);
+        setConfirmDelete(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuOpen]);
+
   const { completedSteps, totalSteps, percent } = calculateTaskProgress(project);
   const nextStep = project.microSteps.find((s) => !s.done);
   const panelShrinkError =
     shrinkError && shrinkError.taskId === project.id ? shrinkError.message : null;
+
+  const visibleSteps = !expanded && nextStep ? [nextStep] : project.microSteps;
+  const hiddenStepCount = Math.max(0, totalSteps - visibleSteps.length);
 
   const handleSubmitStep = (e: React.FormEvent) => {
     e.preventDefault();
@@ -90,6 +136,7 @@ export function ProjectPanel({
     setNewStepLabel('');
     setNewStepMins(5);
     setAddingStep(false);
+    setExpanded(true);
   };
 
   const handleSaveProjectEdit = (e: React.FormEvent) => {
@@ -102,6 +149,7 @@ export function ProjectPanel({
       dueLabel: editDueLabel.trim() || undefined,
       recurrence: editRecurrence,
       energyLevel: editEnergy,
+      timeBlock: editTimeBlock,
     });
     setEditingProject(false);
   };
@@ -146,7 +194,7 @@ export function ProjectPanel({
             placeholder="Gentle reminder (optional)"
             className="w-full px-3 py-2 text-xs bg-cream border border-stone-border rounded-lg text-ink"
           />
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
             <input
               type="text"
               value={editDueLabel}
@@ -154,6 +202,16 @@ export function ProjectPanel({
               placeholder="Due (e.g., Friday 5pm)"
               className="px-3 py-2 text-xs bg-cream border border-stone-border rounded-lg text-ink"
             />
+            <select
+              value={editTimeBlock}
+              onChange={(e) => setEditTimeBlock(e.target.value as TimeBlock)}
+              className="px-3 py-2 text-xs bg-cream border border-stone-border rounded-lg text-ink"
+            >
+              <option value="anytime">Time: Anytime</option>
+              <option value="morning">Time: Morning</option>
+              <option value="afternoon">Time: Afternoon</option>
+              <option value="evening">Time: Evening</option>
+            </select>
             <select
               value={editEnergy}
               onChange={(e) => setEditEnergy(e.target.value as EnergyLevel)}
@@ -192,133 +250,189 @@ export function ProjectPanel({
         </form>
       ) : (
         <>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2 text-xs text-umber tabular-nums">
-              <FolderKanban className="w-3.5 h-3.5 text-clay" />
-              <span className="font-semibold text-clay">Big Project</span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono">{project.estimatedMinutes} min total</span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono">
-                {completedSteps}/{totalSteps} steps done
-              </span>
-              {project.dueLabel && (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-ochre-soft text-[11px] font-medium text-ochre">
-                  <CalendarClock className="w-3 h-3" />
-                  {project.dueLabel}
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-umber tabular-nums">
+                <FolderKanban className="w-3.5 h-3.5 text-clay" />
+                <span className="font-semibold text-clay">Big Project</span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono">
+                  {completedSteps}/{totalSteps} steps ({percent}%)
                 </span>
+                {project.timeBlock && project.timeBlock !== 'anytime' && (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-linen text-[11px] font-medium text-ink">
+                    <Clock className="w-3 h-3 text-clay" />
+                    {TIME_BLOCK_LABELS[project.timeBlock]}
+                  </span>
+                )}
+                {project.dueLabel && (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-ochre-soft text-[11px] font-medium text-ochre">
+                    <CalendarClock className="w-3 h-3" />
+                    {project.dueLabel}
+                  </span>
+                )}
+                {project.recurrence && project.recurrence !== 'none' && (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sage-soft text-[11px] font-medium text-sage-dark">
+                    <Repeat className="w-3 h-3" />
+                    {project.recurrence}
+                  </span>
+                )}
+              </div>
+
+              <h2 className="font-display text-xl sm:text-2xl font-semibold text-ink mt-1.5 leading-tight">
+                {project.title}
+              </h2>
+
+              {project.resumeNote && (
+                <p className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-clay-soft/60 text-xs text-clay-dark">
+                  <Bookmark className="w-3 h-3 shrink-0" />
+                  <span>
+                    <strong>Left off:</strong> {project.resumeNote}
+                  </span>
+                </p>
               )}
-              {project.recurrence && project.recurrence !== 'none' && (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sage-soft text-[11px] font-medium text-sage-dark">
-                  <Repeat className="w-3 h-3" />
-                  {project.recurrence}
-                </span>
+
+              {project.notes && expanded && (
+                <p className="text-sm text-umber mt-1.5 leading-relaxed">{project.notes}</p>
               )}
             </div>
 
-            <div className="flex items-center gap-1.5 flex-wrap">
+            {/* Calm 2-Action Header: Primary Focus CTA + Overflow Menu */}
+            <div ref={menuRef} className="flex items-center gap-1.5 shrink-0 relative">
               <button
                 type="button"
                 onClick={() => onStartFocus(project.id, nextStep?.id)}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-clay text-white hover:bg-clay-dark transition-colors duration-150 whitespace-nowrap shrink-0"
               >
                 <Timer className="w-3.5 h-3.5" />
-                <span>Focus Next Step</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onChangeCategory(project.id, 'later')}
-                title="Move project to Later"
-                className="p-2 rounded-lg border border-stone-border text-umber hover:text-ink hover:bg-linen transition-colors shrink-0"
-                aria-label="Move project to Later"
-              >
-                <ArrowDown className="w-3.5 h-3.5" />
+                <span>Focus Next</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => {
-                  setEditTitle(project.title);
-                  setEditNotes(project.notes);
-                  setEditDueLabel(project.dueLabel ?? '');
-                  setEditRecurrence(project.recurrence ?? 'none');
-                  setEditEnergy(project.energyLevel ?? 'high');
-                  setEditingProject(true);
+                  setMenuOpen((v) => !v);
+                  setConfirmDelete(false);
                 }}
-                title="Edit project details"
-                aria-label={`Edit ${project.title}`}
-                className="p-2 rounded-lg text-umber hover:text-ink hover:bg-linen transition-colors shrink-0"
+                aria-label={`More actions for ${project.title}`}
+                aria-expanded={menuOpen}
+                className="p-2 rounded-lg border border-stone-border text-umber hover:text-ink hover:bg-linen transition-colors shrink-0"
               >
-                <Pencil className="w-3.5 h-3.5" />
+                <MoreHorizontal className="w-4 h-4" />
               </button>
 
-              {confirmDelete ? (
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => onDeleteTask(project.id)}
-                    className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-clay text-white hover:bg-clay-dark"
-                  >
-                    Delete
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDelete(false)}
-                    className="px-2 py-1.5 rounded-lg text-xs text-umber hover:text-ink"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setConfirmDelete(true)}
-                  title="Delete project"
-                  aria-label={`Delete ${project.title}`}
-                  className="p-2 rounded-lg text-umber hover:text-clay hover:bg-clay-soft/50 transition-colors shrink-0"
+              {menuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 top-full mt-1.5 z-30 w-52 bg-paper border border-stone-strong rounded-xl shadow-lg p-1.5 space-y-0.5 text-left"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setEditTitle(project.title);
+                      setEditNotes(project.notes);
+                      setEditDueLabel(project.dueLabel ?? '');
+                      setEditRecurrence(project.recurrence ?? 'none');
+                      setEditEnergy(project.energyLevel ?? 'high');
+                      setEditTimeBlock(project.timeBlock ?? 'anytime');
+                      setMenuOpen(false);
+                      setEditingProject(true);
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-ink hover:bg-linen"
+                  >
+                    <Pencil className="w-3.5 h-3.5 text-umber" />
+                    <span>Edit project details</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setExpanded(true);
+                      setAddingStep(true);
+                      setMenuOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-ink hover:bg-linen"
+                  >
+                    <Plus className="w-3.5 h-3.5 text-umber" />
+                    <span>Add micro-step</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onChangeCategory(project.id, 'later');
+                      setMenuOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-ink hover:bg-linen"
+                  >
+                    <ArrowDown className="w-3.5 h-3.5 text-umber" />
+                    <span>Move to Later</span>
+                  </button>
+
+                  <div className="my-1 border-t border-stone-border/70" />
+
+                  {confirmDelete ? (
+                    <div className="flex items-center justify-between gap-1.5 px-2 py-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onDeleteTask(project.id);
+                          setMenuOpen(false);
+                        }}
+                        className="flex-1 py-1.5 rounded-md text-xs font-semibold bg-clay text-white hover:bg-clay-dark"
+                      >
+                        Confirm Delete
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDelete(false)}
+                        className="px-2 py-1.5 rounded-md text-xs text-umber hover:text-ink"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => setConfirmDelete(true)}
+                      className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-clay hover:bg-clay-soft/60"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete project</span>
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           </div>
 
-          <h2 className="font-display text-xl sm:text-2xl font-semibold text-ink mt-2 leading-tight">
-            {project.title}
-          </h2>
-          {project.notes && (
-            <p className="text-sm text-umber mt-1 leading-relaxed">{project.notes}</p>
-          )}
+          {/* Calm Progress Bar */}
+          <div className="mt-3.5">
+            <div
+              className="w-full h-2 rounded-full bg-linen overflow-hidden"
+              role="progressbar"
+              aria-valuenow={percent}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label="Project completion progress"
+            >
+              <div
+                className="h-full bg-sage rounded-full transition-transform duration-300 origin-left"
+                style={{ transform: `scaleX(${Math.max(percent > 0 ? 0.02 : 0, percent / 100)})` }}
+              />
+            </div>
+          </div>
         </>
       )}
 
-      {/* Calm Progress Bar (0% -> 100%) */}
-      <div className="mt-4">
-        <div className="flex items-baseline justify-between text-xs mb-1.5">
-          <span className="font-medium text-umber">Progress</span>
-          <span className="font-mono tabular-nums font-semibold text-sage">
-            {percent}% complete
-          </span>
-        </div>
-        <div
-          className="w-full h-2.5 rounded-full bg-linen overflow-hidden border border-stone-border/70"
-          role="progressbar"
-          aria-valuenow={percent}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-label="Project completion progress"
-        >
-          <div
-            className="h-full bg-sage rounded-full transition-transform duration-300 origin-left"
-            style={{ transform: `scaleX(${Math.max(percent > 0 ? 0.02 : 0, percent / 100)})` }}
-          />
-        </div>
-      </div>
-
       {/* Project Micro-Steps */}
       <div className="mt-4 pt-3 border-t border-stone-border/80 divide-y divide-stone-border/50">
-        {project.microSteps.map((step, stepIndex) => {
+        {visibleSteps.map((step) => {
+          const stepIndex = project.microSteps.findIndex((s) => s.id === step.id);
           const isNext = nextStep?.id === step.id;
           const isBusy = shrinkingStepId === step.id;
           const isEditingStep = editingStepId === step.id;
@@ -371,7 +485,7 @@ export function ProjectPanel({
           return (
             <div
               key={step.id}
-              className="py-2.5 first:pt-1 last:pb-0 flex items-start justify-between gap-2 group"
+              className="py-2.5 first:pt-1 last:pb-0 flex items-start justify-between gap-2"
             >
               <button
                 type="button"
@@ -384,7 +498,7 @@ export function ProjectPanel({
                       ? 'bg-sage border-sage text-white'
                       : isNext
                       ? 'border-clay bg-clay-soft text-transparent'
-                      : 'border-stone-strong bg-paper text-transparent group-hover:border-clay'
+                      : 'border-stone-strong bg-paper text-transparent hover:border-clay'
                   }`}
                 >
                   <Check className="w-3.5 h-3.5" strokeWidth={2.6} />
@@ -400,44 +514,46 @@ export function ProjectPanel({
                   <span className="block text-xs text-umber font-mono tabular-nums mt-0.5">
                     {step.minutes} min
                     {step.actualMinutes ? ` · actual ${step.actualMinutes}m` : ''}
-                    {isNext ? ' · Recommended first step' : ''}
+                    {isNext ? ' · Next step' : ''}
                   </span>
                 </span>
               </button>
 
               {!step.done && (
                 <div className="flex items-center gap-0.5 shrink-0">
-                  {stepIndex > 0 && (
+                  {expanded && stepIndex > 0 && (
                     <button
                       type="button"
                       onClick={() => onMoveStepToTop(project.id, step.id)}
                       title="Move step to top"
                       aria-label="Move step to top"
-                      className="p-1.5 rounded-md text-umber/70 hover:text-ink hover:bg-linen transition-colors opacity-80 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100"
+                      className="p-1.5 rounded-md text-umber hover:text-ink hover:bg-linen transition-colors"
                     >
                       <ArrowUpToLine className="w-3.5 h-3.5" />
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingStepId(step.id);
-                      setEditStepLabel(step.label);
-                      setEditStepMins(step.minutes);
-                    }}
-                    title="Edit step"
-                    aria-label="Edit step"
-                    className="p-1.5 rounded-md text-umber/70 hover:text-ink hover:bg-linen transition-colors opacity-80 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100"
-                  >
-                    <Pencil className="w-3.5 h-3.5" />
-                  </button>
-                  {project.microSteps.length > 1 && (
+                  {expanded && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingStepId(step.id);
+                        setEditStepLabel(step.label);
+                        setEditStepMins(step.minutes);
+                      }}
+                      title="Edit step"
+                      aria-label="Edit step"
+                      className="p-1.5 rounded-md text-umber hover:text-ink hover:bg-linen transition-colors"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  {expanded && project.microSteps.length > 1 && (
                     <button
                       type="button"
                       onClick={() => onDeleteStep(project.id, step.id)}
                       title="Remove step"
                       aria-label="Remove step"
-                      className="p-1.5 rounded-md text-umber/70 hover:text-clay hover:bg-clay-soft/50 transition-colors opacity-80 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100"
+                      className="p-1.5 rounded-md text-umber hover:text-clay hover:bg-clay-soft/50 transition-colors"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -447,6 +563,7 @@ export function ProjectPanel({
                     stepId={step.id}
                     isBusy={isBusy || shrinkingStepId !== null}
                     accent="clay"
+                    compact={!expanded}
                     onShrinkStep={onShrinkStep}
                     onStuckRescue={onStuckRescue}
                     onQuickSprint={onQuickSprint}
@@ -464,62 +581,92 @@ export function ProjectPanel({
         </p>
       )}
 
-      {/* Add Step inline */}
-      <div className="mt-3 pt-2.5 border-t border-stone-border/60">
-        {addingStep ? (
-          <form
-            onSubmit={handleSubmitStep}
-            className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
-          >
-            <input
-              type="text"
-              value={newStepLabel}
-              onChange={(e) => setNewStepLabel(e.target.value)}
-              placeholder="Add another 2–5 minute step..."
-              autoFocus
-              className="flex-1 min-w-0 px-3 py-2 text-sm bg-cream border border-stone-border rounded-lg text-ink placeholder:text-umber/70"
-            />
-            <div className="flex items-center gap-2 shrink-0">
-              <select
-                aria-label="Estimated minutes"
-                value={newStepMins}
-                onChange={(e) => setNewStepMins(Number(e.target.value))}
-                className="px-2.5 py-2 text-xs font-mono bg-cream border border-stone-border rounded-lg text-ink"
-              >
-                <option value={2}>2m</option>
-                <option value={5}>5m</option>
-                <option value={10}>10m</option>
-                <option value={15}>15m</option>
-              </select>
-              <button
-                type="submit"
-                className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-clay text-white hover:bg-clay-dark transition-colors whitespace-nowrap"
-              >
-                Add Step
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setAddingStep(false);
-                  setNewStepLabel('');
-                }}
-                className="px-2.5 py-2 rounded-lg text-xs font-medium text-umber hover:text-ink whitespace-nowrap"
-              >
-                Cancel
-              </button>
+      {/* Expand/Collapse + Add Step Footer */}
+      {(totalSteps > 1 || expanded || addingStep) && (
+        <div className="mt-3 pt-2.5 border-t border-stone-border/60">
+          {addingStep ? (
+            <form
+              onSubmit={handleSubmitStep}
+              className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
+            >
+              <input
+                type="text"
+                value={newStepLabel}
+                onChange={(e) => setNewStepLabel(e.target.value)}
+                placeholder="Add another 2–5 minute step..."
+                autoFocus
+                className="flex-1 min-w-0 px-3 py-2 text-sm bg-cream border border-stone-border rounded-lg text-ink placeholder:text-umber/70"
+              />
+              <div className="flex items-center gap-2 shrink-0">
+                <select
+                  aria-label="Estimated minutes"
+                  value={newStepMins}
+                  onChange={(e) => setNewStepMins(Number(e.target.value))}
+                  className="px-2.5 py-2 text-xs font-mono bg-cream border border-stone-border rounded-lg text-ink"
+                >
+                  <option value={2}>2m</option>
+                  <option value={5}>5m</option>
+                  <option value={10}>10m</option>
+                  <option value={15}>15m</option>
+                </select>
+                <button
+                  type="submit"
+                  className="px-3.5 py-2 rounded-lg text-xs font-semibold bg-clay text-white hover:bg-clay-dark transition-colors whitespace-nowrap"
+                >
+                  Add Step
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddingStep(false);
+                    setNewStepLabel('');
+                  }}
+                  className="px-2.5 py-2 rounded-lg text-xs font-medium text-umber hover:text-ink whitespace-nowrap"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          ) : (
+            <div className="flex items-center justify-between gap-2">
+              {totalSteps > 1 ? (
+                <button
+                  type="button"
+                  onClick={() => setExpanded((v) => !v)}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-umber hover:text-ink transition-colors py-0.5"
+                >
+                  {expanded ? (
+                    <>
+                      <ChevronUp className="w-3.5 h-3.5" />
+                      <span>Show only next step</span>
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown className="w-3.5 h-3.5" />
+                      <span>
+                        Show all {totalSteps} steps ({hiddenStepCount} more)
+                      </span>
+                    </>
+                  )}
+                </button>
+              ) : (
+                <span />
+              )}
+
+              {expanded && (
+                <button
+                  type="button"
+                  onClick={() => setAddingStep(true)}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-umber hover:text-clay transition-colors py-0.5"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add step</span>
+                </button>
+              )}
             </div>
-          </form>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setAddingStep(true)}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-umber hover:text-clay transition-colors py-1"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Add micro-step</span>
-          </button>
-        )}
-      </div>
+          )}
+        </div>
+      )}
     </section>
   );
 }

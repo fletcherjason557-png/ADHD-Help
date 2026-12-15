@@ -1,13 +1,17 @@
 import type {
   AppState,
+  BrainDumpDraftTask,
   CalibrationSample,
+  FocusState,
   RoutineTemplate,
   Task,
   TaskCategory,
+  TimeBlock,
   UserProfile,
 } from '../types';
 
 export const STORAGE_KEY = 'hearth_state_v2';
+export const FOCUS_STORAGE_KEY = 'hearth_focus_v1';
 const LEGACY_STORAGE_KEY = 'hearthquest_state_v1';
 
 export const DEFAULT_BREAK_MENU: string[] = [
@@ -75,6 +79,33 @@ export function getTodayDateString(): string {
   return `${y}-${m}-${d}`;
 }
 
+export function getCurrentTimeBlock(now = new Date()): Exclude<TimeBlock, 'anytime'> {
+  const h = now.getHours();
+  if (h < 12) return 'morning';
+  if (h < 17) return 'afternoon';
+  return 'evening';
+}
+
+export function getTimeBlockRank(block: TimeBlock | undefined, current: Exclude<TimeBlock, 'anytime'>): number {
+  const normalized = block ?? 'anytime';
+  if (normalized === current) return 0;
+  if (normalized === 'anytime') return 1;
+  const order: Record<Exclude<TimeBlock, 'anytime'>, number> = {
+    morning: 2,
+    afternoon: 3,
+    evening: 4,
+  };
+  return order[normalized];
+}
+
+export function getRemainingMinutesForTask(task: Task): number {
+  if (task.status === 'completed') return 0;
+  const remaining = task.microSteps
+    .filter((s) => !s.done)
+    .reduce((sum, s) => sum + Math.max(1, s.minutes), 0);
+  return remaining > 0 ? remaining : task.estimatedMinutes;
+}
+
 export function calculateTaskProgress(task: Task): {
   completedSteps: number;
   totalSteps: number;
@@ -87,6 +118,13 @@ export function calculateTaskProgress(task: Task): {
       ? 100
       : Math.min(100, Math.round((completedSteps / totalSteps) * 100));
   return { completedSteps, totalSteps: task.microSteps.length, percent };
+}
+
+export function isStaleLaterTask(task: Task, now = Date.now(), daysThreshold = 14): boolean {
+  if (task.status !== 'active' || task.category !== 'later') return false;
+  const touched = new Date(task.lastTouchedAt).getTime();
+  if (!Number.isFinite(touched)) return false;
+  return now - touched >= daysThreshold * 24 * 60 * 60 * 1000;
 }
 
 export function isWithinQuietHours(
@@ -206,8 +244,163 @@ export function pickGentleNudgeCopy(
   return { ...picked, offerPark: false };
 }
 
-export function createInitialState(): AppState {
+/**
+ * Local offline heuristic organizer for Brain Dump when AI API is unavailable or rate-limited.
+ */
+export function buildOfflineBrainDumpDrafts(
+  rawText: string,
+  activeDailyCount: number,
+  dailyCap: number
+): BrainDumpDraftTask[] {
+  const chunks = rawText
+    .split(/\n+|(?<=[.!?])\s+|;\s*|\b(?:and also|also need to|plus I need to)\b/i)
+    .map((c) => c.replace(/^[-*•\d.)\s]+/, '').trim())
+    .map((c) => c.replace(/^(i need to|need to|have to|gotta|must|should|remember to)\s+/i, '').trim())
+    .filter((c) => c.length >= 3)
+    .slice(0, 6);
+
+  const items = chunks.length > 0 ? chunks : [rawText.trim().slice(0, 120)];
+  let openDaily = Math.max(0, dailyCap - activeDailyCount);
+  let assignedProject = false;
+
+  return items.map((phrase) => {
+    const cleanTitle = phrase.charAt(0).toUpperCase() + phrase.slice(1).replace(/[.]+$/, '');
+    const lower = phrase.toLowerCase();
+
+    const isDreaded = /(dread|overdue|tax|expense|report|project|paperwork|avoid|putting off)/.test(lower);
+    const isUrgent = /(today|tonight|asap|urgent|by \d|before \d|meeting|email|reply)/.test(lower);
+
+    let category: TaskCategory = 'later';
+    if (isDreaded && !assignedProject) {
+      category = 'project';
+      assignedProject = true;
+    } else if (openDaily > 0 && (isUrgent || items.length <= 3)) {
+      category = 'daily';
+      openDaily -= 1;
+    }
+
+    const dueMatch = phrase.match(/\b(today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|by \d{1,2}(?::\d{2})?\s?(?:am|pm)?)\b/i);
+    const dueLabel = dueMatch ? dueMatch[0] : '';
+
+    const timeBlock: TimeBlock = /\b(morning|breakfast|\d{1,2}(?::\d{2})?\s?am)\b/.test(lower)
+      ? 'morning'
+      : /\b(afternoon|lunch|[1-5](?::\d{2})?\s?pm)\b/.test(lower)
+      ? 'afternoon'
+      : /\b(evening|tonight|dinner|night|bed|(?:[6-9]|1[0-1])(?::\d{2})?\s?pm)\b/.test(lower)
+      ? 'evening'
+      : 'anytime';
+
+    const energyLevel = isDreaded ? 'high' : /(buy|water|text|call|wash|wipe|clear|fold|list)/.test(lower) ? 'low' : 'steady';
+
+    const microSteps = isDreaded
+      ? [
+          { id: makeId('dstep'), label: `Open what you need for "${cleanTitle}" (no pressure to finish)`, minutes: 2 },
+          { id: makeId('dstep'), label: 'Spend 5 minutes on the easiest first piece', minutes: 5 },
+          { id: makeId('dstep'), label: 'Jot a 1-line note on what comes next and pause', minutes: 3 },
+        ]
+      : [
+          { id: makeId('dstep'), label: `Spend 2 minutes getting started on "${cleanTitle}"`, minutes: 2 },
+          { id: makeId('dstep'), label: `Finish or wrap up "${cleanTitle}"`, minutes: 5 },
+        ];
+
+    return {
+      tempId: makeId('draft'),
+      selected: true,
+      title: cleanTitle,
+      notes: 'Organized locally (offline mode)—feel free to adjust steps.',
+      category,
+      estimatedMinutes: microSteps.reduce((sum, s) => sum + s.minutes, 0),
+      energyLevel,
+      recurrence: 'none',
+      dueLabel,
+      timeBlock,
+      microSteps,
+    };
+  });
+}
+
+export function createSampleTasks(): Task[] {
   const nowIso = new Date().toISOString();
+  return [
+    {
+      id: 'starter-project-1',
+      title: 'Catch up on monthly paperwork & inbox',
+      notes: 'Big dreaded tasks feel far lighter when you only focus on one 5-minute step at a time.',
+      category: 'project',
+      status: 'active',
+      estimatedMinutes: 25,
+      createdAt: nowIso,
+      lastTouchedAt: nowIso,
+      isStarterSample: true,
+      energyLevel: 'high',
+      recurrence: 'none',
+      timeBlock: 'afternoon',
+      microSteps: [
+        { id: 'sp-1', label: 'Open inbox and archive 5 obvious newsletters', done: false, minutes: 3 },
+        { id: 'sp-2', label: 'Gather receipts or bills into one folder', done: false, minutes: 8 },
+        { id: 'sp-3', label: 'Send the 2 shortest replies (2 sentences max each)', done: false, minutes: 9 },
+        { id: 'sp-4', label: 'Flag anything left for tomorrow and close the tab', done: false, minutes: 5 },
+      ],
+    },
+    {
+      id: 'starter-daily-1',
+      title: 'Reset the kitchen counter',
+      notes: 'Clear visual space lowers mental friction for the rest of the afternoon.',
+      category: 'daily',
+      status: 'active',
+      estimatedMinutes: 10,
+      createdAt: nowIso,
+      lastTouchedAt: nowIso,
+      isStarterSample: true,
+      energyLevel: 'low',
+      recurrence: 'daily',
+      timeBlock: 'morning',
+      microSteps: [
+        { id: 'sd1-1', label: 'Put mugs and dishes into the sink', done: false, minutes: 3 },
+        { id: 'sd1-2', label: 'Toss stray wrappers or mail', done: false, minutes: 3 },
+        { id: 'sd1-3', label: 'Quick 60-second wipe of the main counter', done: false, minutes: 4 },
+      ],
+    },
+    {
+      id: 'starter-daily-2',
+      title: 'Start your most important work block',
+      notes: 'You do not have to finish it—just break inertia with a 5-minute timer.',
+      category: 'daily',
+      status: 'active',
+      estimatedMinutes: 15,
+      createdAt: nowIso,
+      lastTouchedAt: nowIso,
+      isStarterSample: true,
+      energyLevel: 'steady',
+      recurrence: 'weekdays',
+      timeBlock: 'morning',
+      microSteps: [
+        { id: 'sd2-1', label: 'Open the file and write a messy 3-bullet outline', done: false, minutes: 5 },
+        { id: 'sd2-2', label: 'Run one 10-minute focus countdown without switching tabs', done: false, minutes: 10 },
+      ],
+    },
+    {
+      id: 'starter-later-1',
+      title: 'Book overdue dentist or doctor appointment',
+      notes: 'Kept safely in Later until you have a spare burst of energy.',
+      category: 'later',
+      status: 'active',
+      estimatedMinutes: 8,
+      createdAt: nowIso,
+      lastTouchedAt: nowIso,
+      isStarterSample: true,
+      energyLevel: 'steady',
+      recurrence: 'none',
+      timeBlock: 'anytime',
+      microSteps: [
+        { id: 'sl1-1', label: 'Look up the clinic phone number or booking link', done: false, minutes: 3 },
+        { id: 'sl1-2', label: 'Pick any open slot two weeks out and add to calendar', done: false, minutes: 5 },
+      ],
+    },
+  ];
+}
+
+export function createInitialState(includeSamples = false): AppState {
   const today = getTodayDateString();
 
   return {
@@ -216,11 +409,15 @@ export function createInitialState(): AppState {
       focusMinutesToday: 0,
       stepsCompletedToday: 0,
       lastActiveDate: today,
+      lastWindDownDate: undefined,
+      lastWindDownNote: undefined,
       tasksCompletedTotal: 0,
       projectsCompletedTotal: 0,
       focusSprintsCompleted: 0,
       currentEnergy: 'steady',
       bareMinimumMode: false,
+      oneThingMode: false,
+      hasSeenWelcome: includeSamples,
       breakMenu: [...DEFAULT_BREAK_MENU],
       todayLog: [],
       calibrationSamples: [],
@@ -238,140 +435,74 @@ export function createInitialState(): AppState {
       ambientSound: 'off',
       ambientVolume: 0.25,
     },
-    tasks: [
-      {
-        id: 'starter-project-1',
-        title: 'Catch up on monthly paperwork & inbox',
-        notes: 'Big dreaded tasks feel far lighter when you only focus on one 5-minute step at a time.',
-        category: 'project',
-        status: 'active',
-        estimatedMinutes: 25,
-        createdAt: nowIso,
-        lastTouchedAt: nowIso,
-        isStarterSample: true,
-        energyLevel: 'high',
-        recurrence: 'none',
-        timeBlock: 'afternoon',
-        microSteps: [
-          {
-            id: 'sp-1',
-            label: 'Open inbox and archive 5 obvious newsletters',
-            done: true,
-            minutes: 3,
-          },
-          {
-            id: 'sp-2',
-            label: 'Gather receipts or bills into one folder',
-            done: false,
-            minutes: 8,
-          },
-          {
-            id: 'sp-3',
-            label: 'Send the 2 shortest replies (2 sentences max each)',
-            done: false,
-            minutes: 9,
-          },
-          {
-            id: 'sp-4',
-            label: 'Flag anything left for tomorrow and close the tab',
-            done: false,
-            minutes: 5,
-          },
-        ],
-      },
-      {
-        id: 'starter-daily-1',
-        title: 'Reset the kitchen counter',
-        notes: 'Clear visual space lowers mental friction for the rest of the afternoon.',
-        category: 'daily',
-        status: 'active',
-        estimatedMinutes: 10,
-        createdAt: nowIso,
-        lastTouchedAt: nowIso,
-        isStarterSample: true,
-        energyLevel: 'low',
-        recurrence: 'daily',
-        timeBlock: 'morning',
-        microSteps: [
-          { id: 'sd1-1', label: 'Put mugs and dishes into the sink', done: false, minutes: 3 },
-          { id: 'sd1-2', label: 'Toss stray wrappers or mail', done: false, minutes: 3 },
-          { id: 'sd1-3', label: 'Quick 60-second wipe of the main counter', done: false, minutes: 4 },
-        ],
-      },
-      {
-        id: 'starter-daily-2',
-        title: 'Start your most important work block',
-        notes: 'You do not have to finish it—just break inertia with a 5-minute timer.',
-        category: 'daily',
-        status: 'active',
-        estimatedMinutes: 15,
-        createdAt: nowIso,
-        lastTouchedAt: nowIso,
-        isStarterSample: true,
-        energyLevel: 'steady',
-        recurrence: 'weekdays',
-        timeBlock: 'morning',
-        microSteps: [
-          { id: 'sd2-1', label: 'Open the file and write a messy 3-bullet outline', done: false, minutes: 5 },
-          { id: 'sd2-2', label: 'Run one 10-minute focus countdown without switching tabs', done: false, minutes: 10 },
-        ],
-      },
-      {
-        id: 'starter-daily-3',
-        title: 'Hydrate and prep evening anchor',
-        notes: 'Small body-care habits prevent afternoon energy crashes.',
-        category: 'daily',
-        status: 'active',
-        estimatedMinutes: 6,
-        createdAt: nowIso,
-        lastTouchedAt: nowIso,
-        isStarterSample: true,
-        energyLevel: 'low',
-        recurrence: 'daily',
-        timeBlock: 'evening',
-        microSteps: [
-          { id: 'sd3-1', label: 'Fill a glass or bottle of water and put it beside you', done: false, minutes: 2 },
-          { id: 'sd3-2', label: 'Pick one easy thing for dinner so you do not have to decide tired', done: false, minutes: 4 },
-        ],
-      },
-      {
-        id: 'starter-later-1',
-        title: 'Book overdue dentist or doctor appointment',
-        notes: 'Kept safely in Later until you have a spare burst of energy.',
-        category: 'later',
-        status: 'active',
-        estimatedMinutes: 8,
-        createdAt: nowIso,
-        lastTouchedAt: nowIso,
-        isStarterSample: true,
-        energyLevel: 'steady',
-        recurrence: 'none',
-        timeBlock: 'anytime',
-        microSteps: [
-          { id: 'sl1-1', label: 'Look up the clinic phone number or booking link', done: false, minutes: 3 },
-          { id: 'sl1-2', label: 'Pick any open slot two weeks out and add to calendar', done: false, minutes: 5 },
-        ],
-      },
-      {
-        id: 'starter-later-2',
-        title: 'Restock everyday essentials list',
-        notes: 'Quick brain unload before running out.',
-        category: 'later',
-        status: 'active',
-        estimatedMinutes: 5,
-        createdAt: nowIso,
-        lastTouchedAt: nowIso,
-        isStarterSample: true,
-        energyLevel: 'low',
-        recurrence: 'weekly',
-        timeBlock: 'anytime',
-        microSteps: [
-          { id: 'sl2-1', label: 'Check fridge and pantry for 3 low items', done: false, minutes: 3 },
-          { id: 'sl2-2', label: 'Save list where you will see it before heading out', done: false, minutes: 2 },
-        ],
-      },
-    ],
+    tasks: includeSamples ? createSampleTasks() : [],
   };
+}
+
+export function createDefaultFocusState(): FocusState {
+  return {
+    mode: 'focus',
+    activeTaskId: null,
+    activeStepId: null,
+    durationSeconds: 15 * 60,
+    remainingSeconds: 15 * 60,
+    endsAt: null,
+    sessionStartedAt: null,
+    accumulatedFocusSeconds: 0,
+    isRunning: false,
+    halfwayChimePlayed: false,
+    isZenMode: false,
+    awaitingCheckIn: false,
+  };
+}
+
+export function loadPersistedFocus(): FocusState {
+  const fallback = createDefaultFocusState();
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = window.localStorage.getItem(FOCUS_STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<FocusState>;
+    const merged: FocusState = { ...fallback, ...parsed };
+
+    // Recompute remaining seconds cleanly if timer was running before reload
+    if (merged.isRunning && merged.endsAt) {
+      const now = Date.now();
+      const rem = Math.max(0, Math.ceil((merged.endsAt - now) / 1000));
+      if (rem <= 0) {
+        const extraSec =
+          merged.mode === 'focus' && merged.sessionStartedAt
+            ? Math.max(0, Math.round((merged.endsAt - merged.sessionStartedAt) / 1000))
+            : 0;
+        return {
+          ...merged,
+          remainingSeconds: 0,
+          endsAt: null,
+          sessionStartedAt: null,
+          accumulatedFocusSeconds: merged.accumulatedFocusSeconds + extraSec,
+          isRunning: false,
+          awaitingCheckIn: merged.mode === 'focus',
+          lastCompletedMinutes: Math.max(1, Math.round(merged.durationSeconds / 60)),
+        };
+      }
+      return {
+        ...merged,
+        remainingSeconds: rem,
+      };
+    }
+    return merged;
+  } catch {
+    return fallback;
+  }
+}
+
+export function savePersistedFocus(focus: FocusState): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(FOCUS_STORAGE_KEY, JSON.stringify(focus));
+  } catch {
+    // ignore
+  }
 }
 
 function shouldResetRecurringTask(task: Task, todayDate: Date): boolean {
@@ -442,11 +573,10 @@ function mapLegacyCategory(raw: unknown): TaskCategory {
 }
 
 export function normalizeAppState(rawInput: unknown): AppState {
-  const fallback = createInitialState();
+  const fallback = createInitialState(false);
   if (!rawInput || typeof rawInput !== 'object') return fallback;
 
   const obj = rawInput as Record<string, unknown>;
-  // Support both new `profile`/`tasks` and legacy `hero`/`quests` backups seamlessly
   const rawProfile = (obj.profile ?? obj.hero ?? {}) as Record<string, unknown>;
   const rawTasks = Array.isArray(obj.tasks)
     ? obj.tasks
@@ -467,62 +597,12 @@ export function normalizeAppState(rawInput: unknown): AppState {
 
   const rawLog = Array.isArray(rawProfile.todayLog) ? rawProfile.todayLog : [];
 
-  const profile: UserProfile = {
-    ...fallback.profile,
-    name:
-      typeof rawProfile.name === 'string' && rawProfile.name.trim()
-        ? rawProfile.name === 'Traveler'
-          ? 'Friend'
-          : rawProfile.name.trim()
-        : fallback.profile.name,
-    focusMinutesToday: Number(rawProfile.focusMinutesToday) || 0,
-    stepsCompletedToday: Number(rawProfile.stepsCompletedToday) || 0,
-    lastActiveDate:
-      typeof rawProfile.lastActiveDate === 'string'
-        ? rawProfile.lastActiveDate
-        : fallback.profile.lastActiveDate,
-    tasksCompletedTotal:
-      Number(rawProfile.tasksCompletedTotal ?? rawProfile.questsCompleted) || 0,
-    projectsCompletedTotal:
-      Number(rawProfile.projectsCompletedTotal ?? rawProfile.bossesDefeated) || 0,
-    focusSprintsCompleted: Number(rawProfile.focusSprintsCompleted) || 0,
-    currentEnergy:
-      rawProfile.currentEnergy === 'low' ||
-      rawProfile.currentEnergy === 'steady' ||
-      rawProfile.currentEnergy === 'high'
-        ? rawProfile.currentEnergy
-        : 'steady',
-    bareMinimumMode: Boolean(rawProfile.bareMinimumMode),
-    breakMenu:
-      rawBreakMenu && rawBreakMenu.length > 0
-        ? rawBreakMenu.map(String)
-        : fallback.profile.breakMenu,
-    todayLog: rawLog.map((entry: Record<string, unknown>) => ({
-      id: String(entry.id ?? makeId('log')),
-      label: String(entry.label ?? ''),
-      kind:
-        entry.kind === 'sprint'
-          ? 'sprint'
-          : entry.kind === 'task' || entry.kind === 'quest'
-          ? 'task'
-          : 'step',
-      minutes: typeof entry.minutes === 'number' ? entry.minutes : undefined,
-      at: typeof entry.at === 'string' ? entry.at : new Date().toISOString(),
-    })),
-    calibrationSamples: rawCalibration.map((c: Record<string, unknown>) => ({
-      id: String(c.id ?? makeId('cal')),
-      taskTitle: String(c.taskTitle ?? c.questTitle ?? 'Task'),
-      estimatedMinutes: Number(c.estimatedMinutes) || 5,
-      actualMinutes: Number(c.actualMinutes) || 5,
-      at: typeof c.at === 'string' ? c.at : new Date().toISOString(),
-    })),
-  };
-
   const tasks: Task[] = rawTasks
     ? rawTasks.map((item: Record<string, unknown>) => ({
         id: String(item.id ?? makeId('task')),
         title: String(item.title ?? 'Untitled Task'),
         notes: typeof item.notes === 'string' ? item.notes : '',
+        resumeNote: typeof item.resumeNote === 'string' ? item.resumeNote : undefined,
         category: mapLegacyCategory(item.category ?? item.tier),
         status: item.status === 'completed' ? 'completed' : 'active',
         estimatedMinutes: Math.max(1, Number(item.estimatedMinutes) || 10),
@@ -560,7 +640,67 @@ export function normalizeAppState(rawInput: unknown): AppState {
         actualMinutesSpent:
           typeof item.actualMinutesSpent === 'number' ? item.actualMinutesSpent : undefined,
       }))
-    : fallback.tasks;
+    : [];
+
+  const profile: UserProfile = {
+    ...fallback.profile,
+    name:
+      typeof rawProfile.name === 'string' && rawProfile.name.trim()
+        ? rawProfile.name === 'Traveler'
+          ? 'Friend'
+          : rawProfile.name.trim()
+        : fallback.profile.name,
+    focusMinutesToday: Number(rawProfile.focusMinutesToday) || 0,
+    stepsCompletedToday: Number(rawProfile.stepsCompletedToday) || 0,
+    lastActiveDate:
+      typeof rawProfile.lastActiveDate === 'string'
+        ? rawProfile.lastActiveDate
+        : fallback.profile.lastActiveDate,
+    lastWindDownDate:
+      typeof rawProfile.lastWindDownDate === 'string' ? rawProfile.lastWindDownDate : undefined,
+    lastWindDownNote:
+      typeof rawProfile.lastWindDownNote === 'string' ? rawProfile.lastWindDownNote : undefined,
+    tasksCompletedTotal:
+      Number(rawProfile.tasksCompletedTotal ?? rawProfile.questsCompleted) || 0,
+    projectsCompletedTotal:
+      Number(rawProfile.projectsCompletedTotal ?? rawProfile.bossesDefeated) || 0,
+    focusSprintsCompleted: Number(rawProfile.focusSprintsCompleted) || 0,
+    currentEnergy:
+      rawProfile.currentEnergy === 'low' ||
+      rawProfile.currentEnergy === 'steady' ||
+      rawProfile.currentEnergy === 'high'
+        ? rawProfile.currentEnergy
+        : 'steady',
+    bareMinimumMode: Boolean(rawProfile.bareMinimumMode),
+    oneThingMode: Boolean(rawProfile.oneThingMode),
+    hasSeenWelcome:
+      typeof rawProfile.hasSeenWelcome === 'boolean'
+        ? rawProfile.hasSeenWelcome
+        : tasks.length > 0,
+    breakMenu:
+      rawBreakMenu && rawBreakMenu.length > 0
+        ? rawBreakMenu.map(String)
+        : fallback.profile.breakMenu,
+    todayLog: rawLog.map((entry: Record<string, unknown>) => ({
+      id: String(entry.id ?? makeId('log')),
+      label: String(entry.label ?? ''),
+      kind:
+        entry.kind === 'sprint'
+          ? 'sprint'
+          : entry.kind === 'task' || entry.kind === 'quest'
+          ? 'task'
+          : 'step',
+      minutes: typeof entry.minutes === 'number' ? entry.minutes : undefined,
+      at: typeof entry.at === 'string' ? entry.at : new Date().toISOString(),
+    })),
+    calibrationSamples: rawCalibration.map((c: Record<string, unknown>) => ({
+      id: String(c.id ?? makeId('cal')),
+      taskTitle: String(c.taskTitle ?? c.questTitle ?? 'Task'),
+      estimatedMinutes: Number(c.estimatedMinutes) || 5,
+      actualMinutes: Number(c.actualMinutes) || 5,
+      at: typeof c.at === 'string' ? c.at : new Date().toISOString(),
+    })),
+  };
 
   const normalized: AppState = {
     profile,
@@ -575,15 +715,15 @@ export function normalizeAppState(rawInput: unknown): AppState {
 }
 
 export function loadPersistedState(): AppState {
-  if (typeof window === 'undefined') return createInitialState();
+  if (typeof window === 'undefined') return createInitialState(false);
   try {
     const raw =
       window.localStorage.getItem(STORAGE_KEY) ??
       window.localStorage.getItem(LEGACY_STORAGE_KEY);
-    if (!raw) return createInitialState();
+    if (!raw) return createInitialState(false);
     return normalizeAppState(JSON.parse(raw));
   } catch {
-    return createInitialState();
+    return createInitialState(false);
   }
 }
 

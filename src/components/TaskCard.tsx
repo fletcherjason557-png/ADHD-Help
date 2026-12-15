@@ -1,14 +1,19 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowLeftRight,
   ArrowUp,
   ArrowUpToLine,
   BatteryLow,
+  Bookmark,
   CalendarClock,
   Check,
+  ChevronDown,
+  ChevronUp,
+  Clock,
   Flame,
   FolderKanban,
+  MoreHorizontal,
   Pencil,
   Plus,
   Repeat,
@@ -23,6 +28,7 @@ import type {
   StuckReason,
   Task,
   TaskCategory,
+  TimeBlock,
 } from '../types';
 import { StuckRescuePopover } from './StuckRescuePopover';
 
@@ -30,6 +36,7 @@ interface TaskCardProps {
   task: Task;
   dailyTasks: Task[];
   dailyCap: number;
+  defaultCollapsed?: boolean;
   shrinkingStepId: string | null;
   shrinkError: ShrinkErrorState | null;
   onToggleStep: (taskId: string, stepId: string) => void;
@@ -39,7 +46,7 @@ interface TaskCardProps {
   onAddStep: (taskId: string, label: string, minutes: number) => void;
   onUpdateTask: (
     taskId: string,
-    patch: Partial<Pick<Task, 'title' | 'notes' | 'dueLabel' | 'recurrence' | 'energyLevel'>>
+    patch: Partial<Pick<Task, 'title' | 'notes' | 'dueLabel' | 'recurrence' | 'energyLevel' | 'timeBlock'>>
   ) => void;
   onUpdateStep: (taskId: string, stepId: string, label: string, minutes: number) => void;
   onDeleteStep: (taskId: string, stepId: string) => void;
@@ -59,15 +66,23 @@ const RECURRENCE_LABELS: Record<RecurrenceRule, string> = {
 };
 
 const ENERGY_LABELS: Record<EnergyLevel, string> = {
-  low: 'Low-Fog friendly',
+  low: 'Low Fog',
   steady: 'Steady',
   high: 'High Focus',
+};
+
+const TIME_BLOCK_LABELS: Record<TimeBlock, string> = {
+  anytime: '',
+  morning: 'Morning',
+  afternoon: 'Afternoon',
+  evening: 'Evening',
 };
 
 export function TaskCard({
   task,
   dailyTasks,
   dailyCap,
+  defaultCollapsed = false,
   shrinkingStepId,
   shrinkError,
   onToggleStep,
@@ -85,11 +100,14 @@ export function TaskCard({
   onDeleteTask,
   onReopenTask,
 }: TaskCardProps) {
+  const [expanded, setExpanded] = useState(!defaultCollapsed);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [showSwapPicker, setShowSwapPicker] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
   const [addingStep, setAddingStep] = useState(false);
   const [newStepLabel, setNewStepLabel] = useState('');
   const [newStepMins, setNewStepMins] = useState(5);
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const [showSwapPicker, setShowSwapPicker] = useState(false);
 
   const [editingTask, setEditingTask] = useState(false);
   const [editTitle, setEditTitle] = useState(task.title);
@@ -97,10 +115,37 @@ export function TaskCard({
   const [editDueLabel, setEditDueLabel] = useState(task.dueLabel ?? '');
   const [editRecurrence, setEditRecurrence] = useState<RecurrenceRule>(task.recurrence ?? 'none');
   const [editEnergy, setEditEnergy] = useState<EnergyLevel>(task.energyLevel ?? 'steady');
+  const [editTimeBlock, setEditTimeBlock] = useState<TimeBlock>(task.timeBlock ?? 'anytime');
 
   const [editingStepId, setEditingStepId] = useState<string | null>(null);
   const [editStepLabel, setEditStepLabel] = useState('');
   const [editStepMins, setEditStepMins] = useState(5);
+
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!menuOpen && !showSwapPicker) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+        setShowSwapPicker(false);
+        setConfirmDelete(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMenuOpen(false);
+        setShowSwapPicker(false);
+        setConfirmDelete(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuOpen, showSwapPicker]);
 
   const completedSteps = task.microSteps.filter((s) => s.done).length;
   const totalSteps = task.microSteps.length;
@@ -118,6 +163,11 @@ export function TaskCard({
   const cardShrinkError =
     shrinkError && shrinkError.taskId === task.id ? shrinkError.message : null;
 
+  // In collapsed mode on Today, show only the single next actionable step
+  const visibleSteps =
+    !expanded && !isCompleted && nextStep ? [nextStep] : task.microSteps;
+  const hiddenStepCount = Math.max(0, totalSteps - visibleSteps.length);
+
   const handleSubmitStep = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = newStepLabel.trim();
@@ -126,6 +176,7 @@ export function TaskCard({
     setNewStepLabel('');
     setNewStepMins(5);
     setAddingStep(false);
+    setExpanded(true);
   };
 
   const handleSaveTaskEdit = (e: React.FormEvent) => {
@@ -138,6 +189,7 @@ export function TaskCard({
       dueLabel: editDueLabel.trim() || undefined,
       recurrence: editRecurrence,
       energyLevel: editEnergy,
+      timeBlock: editTimeBlock,
     });
     setEditingTask(false);
   };
@@ -148,6 +200,8 @@ export function TaskCard({
     setEditDueLabel(task.dueLabel ?? '');
     setEditRecurrence(task.recurrence ?? 'none');
     setEditEnergy(task.energyLevel ?? 'steady');
+    setEditTimeBlock(task.timeBlock ?? 'anytime');
+    setMenuOpen(false);
     setEditingTask(true);
   };
 
@@ -194,7 +248,7 @@ export function TaskCard({
             placeholder="Notes or helpful reminder (optional)"
             className="w-full px-3 py-2 text-xs bg-cream border border-stone-border rounded-lg text-ink"
           />
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
             <input
               type="text"
               value={editDueLabel}
@@ -203,6 +257,17 @@ export function TaskCard({
               aria-label="Due label"
               className="px-3 py-2 text-xs bg-cream border border-stone-border rounded-lg text-ink"
             />
+            <select
+              value={editTimeBlock}
+              onChange={(e) => setEditTimeBlock(e.target.value as TimeBlock)}
+              aria-label="Time of day"
+              className="px-3 py-2 text-xs bg-cream border border-stone-border rounded-lg text-ink"
+            >
+              <option value="anytime">Time: Anytime</option>
+              <option value="morning">Time: Morning</option>
+              <option value="afternoon">Time: Afternoon</option>
+              <option value="evening">Time: Evening</option>
+            </select>
             <select
               value={editEnergy}
               onChange={(e) => setEditEnergy(e.target.value as EnergyLevel)}
@@ -242,7 +307,7 @@ export function TaskCard({
           </div>
         </form>
       ) : (
-        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+        <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-umber tabular-nums">
               <span
@@ -263,13 +328,20 @@ export function TaskCard({
                 {completedSteps}/{totalSteps} steps
               </span>
 
-              {task.energyLevel && (
+              {task.timeBlock && task.timeBlock !== 'anytime' && (
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-linen text-[11px] font-medium text-ink">
+                  <Clock className="w-3 h-3 text-sage" />
+                  {TIME_BLOCK_LABELS[task.timeBlock]}
+                </span>
+              )}
+
+              {task.energyLevel && task.energyLevel !== 'steady' && (
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-linen text-[11px] font-medium text-umber">
                   {task.energyLevel === 'low' ? (
                     <BatteryLow className="w-3 h-3 text-sage" />
-                  ) : task.energyLevel === 'high' ? (
+                  ) : (
                     <Flame className="w-3 h-3 text-clay" />
-                  ) : null}
+                  )}
                   {ENERGY_LABELS[task.energyLevel]}
                 </span>
               )}
@@ -297,13 +369,22 @@ export function TaskCard({
               {task.title}
             </h3>
 
-            {task.notes && (
-              <p className="text-sm text-umber mt-1 leading-relaxed">{task.notes}</p>
+            {task.resumeNote && !isCompleted && (
+              <p className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-sage-soft/60 text-xs text-sage-dark">
+                <Bookmark className="w-3 h-3 shrink-0" />
+                <span>
+                  <strong>Left off:</strong> {task.resumeNote}
+                </span>
+              </p>
+            )}
+
+            {task.notes && expanded && (
+              <p className="text-sm text-umber mt-1.5 leading-relaxed">{task.notes}</p>
             )}
           </div>
 
-          {/* Actions */}
-          <div className="flex items-center gap-1.5 shrink-0 flex-wrap relative">
+          {/* Calm 2-Action Header: Primary CTA + Overflow Menu */}
+          <div ref={menuRef} className="flex items-center gap-1.5 shrink-0 relative">
             {!isCompleted && (
               <button
                 type="button"
@@ -325,33 +406,56 @@ export function TaskCard({
               </button>
             )}
 
-            {!isCompleted && task.category === 'later' && !dailyFull && (
-              <button
-                type="button"
-                onClick={() => onChangeCategory(task.id, 'daily')}
-                title="Promote to Today’s Priorities"
-                className="inline-flex items-center gap-1 px-3 py-2 rounded-lg text-xs font-medium border border-stone-border text-ink hover:bg-linen transition-colors whitespace-nowrap shrink-0"
-              >
-                <ArrowUp className="w-3.5 h-3.5" />
-                <span>Move to Today</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen((v) => !v);
+                setShowSwapPicker(false);
+                setConfirmDelete(false);
+              }}
+              aria-label={`More actions for ${task.title}`}
+              aria-expanded={menuOpen}
+              className="p-2 rounded-lg border border-stone-border text-umber hover:text-ink hover:bg-linen transition-colors shrink-0"
+            >
+              <MoreHorizontal className="w-4 h-4" />
+            </button>
 
-            {!isCompleted && task.category === 'later' && dailyFull && (
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => setShowSwapPicker((v) => !v)}
-                  title="Swap this task into Today’s Priorities"
-                  className="inline-flex items-center gap-1 px-3 py-2 rounded-lg text-xs font-medium border border-stone-border text-ink hover:bg-linen transition-colors whitespace-nowrap shrink-0"
-                >
-                  <ArrowLeftRight className="w-3.5 h-3.5" />
-                  <span>Swap In</span>
-                </button>
+            {menuOpen && (
+              <div
+                role="menu"
+                className="absolute right-0 top-full mt-1.5 z-30 w-56 bg-paper border border-stone-strong rounded-xl shadow-lg p-1.5 space-y-0.5 text-left"
+              >
+                {!isCompleted && task.category === 'later' && !dailyFull && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onChangeCategory(task.id, 'daily');
+                      setMenuOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-ink hover:bg-linen"
+                  >
+                    <ArrowUp className="w-3.5 h-3.5 text-sage" />
+                    <span>Move to Today</span>
+                  </button>
+                )}
+
+                {!isCompleted && task.category === 'later' && dailyFull && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => setShowSwapPicker((v) => !v)}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-ink hover:bg-linen"
+                  >
+                    <ArrowLeftRight className="w-3.5 h-3.5 text-sage" />
+                    <span>Swap into Today...</span>
+                  </button>
+                )}
+
                 {showSwapPicker && (
-                  <div className="absolute right-0 top-full mt-1.5 z-30 w-64 bg-paper border border-stone-strong rounded-xl shadow-lg p-2 space-y-1">
-                    <p className="px-2 py-1 text-[11px] font-semibold text-umber">
-                      Swap with which Today priority?
+                  <div className="mx-1 my-1 p-1.5 rounded-lg bg-cream border border-stone-border space-y-1">
+                    <p className="px-1.5 text-[11px] font-medium text-umber">
+                      Swap with which Today task?
                     </p>
                     {dailyTasks.map((dt) => (
                       <button
@@ -359,88 +463,118 @@ export function TaskCard({
                         type="button"
                         onClick={() => {
                           onSwapIntoDaily(task.id, dt.id);
+                          setMenuOpen(false);
                           setShowSwapPicker(false);
                         }}
-                        className="w-full text-left px-2.5 py-2 rounded-lg text-xs text-ink hover:bg-linen truncate transition-colors"
+                        className="w-full text-left px-2 py-1.5 rounded-md text-xs text-ink hover:bg-linen truncate"
                       >
                         {dt.title}
                       </button>
                     ))}
                   </div>
                 )}
+
+                {!isCompleted && task.category === 'daily' && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onChangeCategory(task.id, 'later');
+                      setMenuOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-ink hover:bg-linen"
+                  >
+                    <ArrowDown className="w-3.5 h-3.5 text-umber" />
+                    <span>Move to Later</span>
+                  </button>
+                )}
+
+                {!isCompleted && task.category !== 'project' && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onChangeCategory(task.id, 'project');
+                      setMenuOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-ink hover:bg-linen"
+                  >
+                    <FolderKanban className="w-3.5 h-3.5 text-clay" />
+                    <span>Move to Big Projects</span>
+                  </button>
+                )}
+
+                {!isCompleted && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={startEditingTask}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-ink hover:bg-linen"
+                  >
+                    <Pencil className="w-3.5 h-3.5 text-umber" />
+                    <span>Edit task details</span>
+                  </button>
+                )}
+
+                {!isCompleted && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setExpanded(true);
+                      setAddingStep(true);
+                      setMenuOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-ink hover:bg-linen"
+                  >
+                    <Plus className="w-3.5 h-3.5 text-umber" />
+                    <span>Add micro-step</span>
+                  </button>
+                )}
+
+                <div className="my-1 border-t border-stone-border/70" />
+
+                {confirmDelete ? (
+                  <div className="flex items-center justify-between gap-1.5 px-2 py-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onDeleteTask(task.id);
+                        setMenuOpen(false);
+                      }}
+                      className="flex-1 py-1.5 rounded-md text-xs font-semibold bg-clay text-white hover:bg-clay-dark"
+                    >
+                      Confirm Delete
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDelete(false)}
+                      className="px-2 py-1.5 rounded-md text-xs text-umber hover:text-ink"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => setConfirmDelete(true)}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-clay hover:bg-clay-soft/60"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Delete task</span>
+                  </button>
+                )}
               </div>
-            )}
-
-            {!isCompleted && task.category === 'daily' && (
-              <button
-                type="button"
-                onClick={() => onChangeCategory(task.id, 'later')}
-                title="Move to Later to free a Daily slot"
-                className="inline-flex items-center gap-1 px-3 py-2 rounded-lg text-xs font-medium border border-stone-border text-umber hover:text-ink hover:bg-linen transition-colors whitespace-nowrap shrink-0"
-              >
-                <ArrowDown className="w-3.5 h-3.5" />
-                <span>Later</span>
-              </button>
-            )}
-
-            {!isCompleted && task.category !== 'project' && (
-              <button
-                type="button"
-                onClick={() => onChangeCategory(task.id, 'project')}
-                title="Move to Big Projects"
-                className="p-2 rounded-lg border border-stone-border text-umber hover:text-clay hover:bg-clay-soft/60 transition-colors shrink-0"
-                aria-label="Convert to Big Project"
-              >
-                <FolderKanban className="w-3.5 h-3.5" />
-              </button>
-            )}
-
-            {!isCompleted && (
-              <button
-                type="button"
-                onClick={startEditingTask}
-                title="Edit task details"
-                aria-label={`Edit ${task.title}`}
-                className="p-2 rounded-lg text-umber hover:text-ink hover:bg-linen transition-colors shrink-0"
-              >
-                <Pencil className="w-3.5 h-3.5" />
-              </button>
-            )}
-
-            {confirmDelete ? (
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => onDeleteTask(task.id)}
-                  className="px-2.5 py-2 rounded-lg text-xs font-semibold bg-clay text-white hover:bg-clay-dark transition-colors whitespace-nowrap"
-                >
-                  Confirm
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmDelete(false)}
-                  className="px-2 py-2 rounded-lg text-xs font-medium text-umber hover:text-ink whitespace-nowrap"
-                >
-                  Cancel
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setConfirmDelete(true)}
-                aria-label={`Delete ${task.title}`}
-                className="p-2 rounded-lg text-umber hover:text-clay hover:bg-clay-soft/50 transition-colors shrink-0"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
             )}
           </div>
         </div>
       )}
 
-      {/* Micro-Steps Checklist */}
+      {/* Micro-Steps Checklist (single next step when collapsed, full list when expanded) */}
       <div className="mt-4 pt-3 border-t border-stone-border/80 divide-y divide-stone-border/50">
-        {task.microSteps.map((step, stepIndex) => {
+        {visibleSteps.map((step) => {
+          const stepIndex = task.microSteps.findIndex((s) => s.id === step.id);
           const isBusy = shrinkingStepId === step.id;
           const isNextStep = !isCompleted && nextStep?.id === step.id;
           const isEditingThisStep = editingStepId === step.id;
@@ -493,7 +627,7 @@ export function TaskCard({
           return (
             <div
               key={step.id}
-              className="py-2.5 first:pt-1 last:pb-1 flex items-start justify-between gap-2 group"
+              className="py-2.5 first:pt-1 last:pb-1 flex items-start justify-between gap-2"
             >
               <button
                 type="button"
@@ -506,7 +640,7 @@ export function TaskCard({
                       ? 'bg-sage border-sage text-white'
                       : isNextStep
                       ? 'border-sage bg-sage-soft/60 text-transparent'
-                      : 'border-stone-strong bg-paper text-transparent group-hover:border-sage'
+                      : 'border-stone-strong bg-paper text-transparent hover:border-sage'
                   }`}
                 >
                   <Check className="w-3.5 h-3.5" strokeWidth={2.6} />
@@ -522,46 +656,48 @@ export function TaskCard({
                   <span className="block text-xs text-umber font-mono tabular-nums mt-0.5">
                     {step.minutes} min
                     {step.actualMinutes ? ` · actual ${step.actualMinutes}m` : ''}
-                    {isNextStep ? ' · Next tiny step' : ''}
+                    {isNextStep ? ' · Next step' : ''}
                   </span>
                 </span>
               </button>
 
               {!step.done && !isCompleted && (
                 <div className="flex items-center gap-0.5 shrink-0">
-                  {stepIndex > 0 && (
+                  {expanded && stepIndex > 0 && (
                     <button
                       type="button"
                       onClick={() => onMoveStepToTop(task.id, step.id)}
                       title="Move to top (do this easiest step first)"
                       aria-label="Move step to top"
-                      className="p-1.5 rounded-md text-umber/70 hover:text-ink hover:bg-linen transition-colors opacity-80 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100"
+                      className="p-1.5 rounded-md text-umber hover:text-ink hover:bg-linen transition-colors"
                     >
                       <ArrowUpToLine className="w-3.5 h-3.5" />
                     </button>
                   )}
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingStepId(step.id);
-                      setEditStepLabel(step.label);
-                      setEditStepMins(step.minutes);
-                    }}
-                    title="Edit step"
-                    aria-label="Edit step"
-                    className="p-1.5 rounded-md text-umber/70 hover:text-ink hover:bg-linen transition-colors opacity-80 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100"
-                  >
-                    <Pencil className="w-3.5 h-3.5" />
-                  </button>
+                  {expanded && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingStepId(step.id);
+                        setEditStepLabel(step.label);
+                        setEditStepMins(step.minutes);
+                      }}
+                      title="Edit step"
+                      aria-label="Edit step"
+                      className="p-1.5 rounded-md text-umber hover:text-ink hover:bg-linen transition-colors"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                  )}
 
-                  {task.microSteps.length > 1 && (
+                  {expanded && task.microSteps.length > 1 && (
                     <button
                       type="button"
                       onClick={() => onDeleteStep(task.id, step.id)}
                       title="Remove micro-step"
                       aria-label="Remove micro-step"
-                      className="p-1.5 rounded-md text-umber/70 hover:text-clay hover:bg-clay-soft/50 transition-colors opacity-80 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100"
+                      className="p-1.5 rounded-md text-umber hover:text-clay hover:bg-clay-soft/50 transition-colors"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -572,6 +708,7 @@ export function TaskCard({
                     stepId={step.id}
                     isBusy={isBusy || shrinkingStepId !== null}
                     accent="sage"
+                    compact={!expanded}
                     onShrinkStep={onShrinkStep}
                     onStuckRescue={onStuckRescue}
                     onQuickSprint={onQuickSprint}
@@ -590,9 +727,9 @@ export function TaskCard({
         </p>
       )}
 
-      {/* Add Micro-step inline */}
-      {!isCompleted && (
-        <div className="mt-3 pt-2.5 border-t border-stone-border/60">
+      {/* Expand/Collapse Footer + Add Step when expanded */}
+      {!isCompleted && (totalSteps > 1 || expanded || addingStep) && (
+        <div className="mt-2.5 pt-2.5 border-t border-stone-border/60">
           {addingStep ? (
             <form onSubmit={handleSubmitStep} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
               <input
@@ -634,14 +771,42 @@ export function TaskCard({
               </div>
             </form>
           ) : (
-            <button
-              type="button"
-              onClick={() => setAddingStep(true)}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-umber hover:text-sage transition-colors py-1"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Add micro-step</span>
-            </button>
+            <div className="flex items-center justify-between gap-2">
+              {totalSteps > 1 ? (
+                <button
+                  type="button"
+                  onClick={() => setExpanded((v) => !v)}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-umber hover:text-ink transition-colors py-0.5"
+                >
+                  {expanded ? (
+                    <>
+                      <ChevronUp className="w-3.5 h-3.5" />
+                      <span>Show only next step</span>
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown className="w-3.5 h-3.5" />
+                      <span>
+                        Show all {totalSteps} steps ({hiddenStepCount} more)
+                      </span>
+                    </>
+                  )}
+                </button>
+              ) : (
+                <span />
+              )}
+
+              {expanded && (
+                <button
+                  type="button"
+                  onClick={() => setAddingStep(true)}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-umber hover:text-sage transition-colors py-0.5"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add step</span>
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}

@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
+  Bookmark,
   Check,
   Coffee,
   Maximize2,
@@ -9,7 +10,6 @@ import {
   Plus,
   RotateCcw,
   Sparkles,
-  Users,
   Volume2,
   VolumeX,
   Waves,
@@ -33,6 +33,7 @@ interface FocusSanctuaryViewProps {
   halfwayChime: boolean;
   ambientSound: AmbientSound;
   ambientVolume: number;
+  isAmbientPlaying: boolean;
   shrinkingStepId: string | null;
   shrinkError: ShrinkErrorState | null;
   onToggleRun: () => void;
@@ -40,7 +41,9 @@ interface FocusSanctuaryViewProps {
   onSetDurationMinutes: (minutes: number) => void;
   onExtendMinutes: (minutes: number) => void;
   onStartBreak: (minutes: number, activity: string) => void;
-  onEndBreak: () => void;
+  onEndBreakAndResume: (autoRun: boolean) => void;
+  onDismissCheckIn: () => void;
+  onSaveResumeNote: (taskId: string, note: string) => void;
   onToggleZenMode: () => void;
   onSelectTaskStep: (taskId: string, stepId?: string) => void;
   onCompleteCurrentStep: (taskId: string, stepId: string, actualMinutes?: number) => void;
@@ -78,6 +81,7 @@ export function FocusSanctuaryView({
   halfwayChime,
   ambientSound,
   ambientVolume,
+  isAmbientPlaying,
   shrinkingStepId,
   shrinkError,
   onToggleRun,
@@ -85,7 +89,9 @@ export function FocusSanctuaryView({
   onSetDurationMinutes,
   onExtendMinutes,
   onStartBreak,
-  onEndBreak,
+  onEndBreakAndResume,
+  onDismissCheckIn,
+  onSaveResumeNote,
   onToggleZenMode,
   onSelectTaskStep,
   onCompleteCurrentStep,
@@ -104,6 +110,9 @@ export function FocusSanctuaryView({
   const [selectedBreakActivity, setSelectedBreakActivity] = useState(
     breakMenu[0] ?? 'Drink a glass of water & stretch'
   );
+  const [checkInProgressNote, setCheckInProgressNote] = useState('');
+  const [breadcrumbInput, setBreadcrumbInput] = useState('');
+  const [breadcrumbSaved, setBreadcrumbSaved] = useState(false);
 
   const selectedTask =
     activeTasks.find((t) => t.id === focus.activeTaskId) ?? activeTasks[0] ?? null;
@@ -112,6 +121,19 @@ export function FocusSanctuaryView({
     selectedTask?.microSteps.find((s) => s.id === focus.activeStepId && !s.done) ??
     selectedTask?.microSteps.find((s) => !s.done) ??
     null;
+
+  // Keep selectedBreakActivity synced if breakMenu is edited in Settings
+  useEffect(() => {
+    if (breakMenu.length > 0 && !breakMenu.includes(selectedBreakActivity)) {
+      setSelectedBreakActivity(breakMenu[0]);
+    }
+  }, [breakMenu, selectedBreakActivity]);
+
+  // Sync breadcrumb input when selectedTask changes
+  useEffect(() => {
+    setBreadcrumbInput(selectedTask?.resumeNote ?? '');
+    setBreadcrumbSaved(false);
+  }, [selectedTask?.id, selectedTask?.resumeNote]);
 
   const mins = Math.floor(focus.remainingSeconds / 60);
   const secs = focus.remainingSeconds % 60;
@@ -123,7 +145,14 @@ export function FocusSanctuaryView({
       : 0;
   const isFinalStretch = focus.remainingSeconds > 0 && progressRatio <= 0.2;
   const isBreak = focus.mode === 'break';
-  const elapsedMins = Math.floor(focus.elapsedFocusSeconds / 60);
+
+  // Accurate wall-clock elapsed minutes (never double-counted)
+  const liveSessionSec =
+    focus.isRunning && focus.mode === 'focus' && focus.sessionStartedAt
+      ? Math.max(0, Math.floor((Date.now() - focus.sessionStartedAt) / 1000))
+      : 0;
+  const totalElapsedSeconds = focus.accumulatedFocusSeconds + liveSessionSec;
+  const elapsedMins = Math.floor(totalElapsedSeconds / 60);
 
   const radius = 112;
   const circumference = 2 * Math.PI * radius;
@@ -147,6 +176,14 @@ export function FocusSanctuaryView({
     window.setTimeout(() => setParkedConfirm(null), 4000);
   };
 
+  const handleSaveBreadcrumb = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedTask) return;
+    onSaveResumeNote(selectedTask.id, breadcrumbInput.trim());
+    setBreadcrumbSaved(true);
+    window.setTimeout(() => setBreadcrumbSaved(false), 2500);
+  };
+
   const anchorShrinkError =
     selectedTask && shrinkError && shrinkError.taskId === selectedTask.id
       ? shrinkError.message
@@ -162,8 +199,8 @@ export function FocusSanctuaryView({
           </h1>
           <p className="text-sm text-umber mt-1 max-w-xl">
             {isBreak
-              ? 'Step away cleanly—a soft chime will call you back before doomscrolling can sneak in.'
-              : 'Make passing time visible and calm with a visual countdown ring, gentle chimes, and optional background soundscapes.'}
+              ? 'Step away cleanly—a soft chime will bring you back right to where you paused.'
+              : 'Make passing time visible with a drift-free radial timer, interruption breadcrumbs, and gentle audio cues.'}
           </p>
         </div>
 
@@ -290,22 +327,13 @@ export function FocusSanctuaryView({
                     ? 'Recharging calmly'
                     : isFinalStretch
                     ? 'Final stretch'
+                    : elapsedMins > 0
+                    ? `Focusing · ${elapsedMins}m elapsed`
                     : 'Focusing steadily'
                   : 'Ready when you are'}
               </span>
             </div>
           </div>
-
-          {/* Virtual Body Double Quiet Presence */}
-          {focus.isRunning && !isBreak && (
-            <div className="mt-4 inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-sage-soft/70 text-xs text-sage-dark">
-              <Users className="w-3.5 h-3.5" />
-              <span>
-                Body-double active · Working quietly alongside you
-                {elapsedMins > 0 ? ` (${elapsedMins}m in)` : ''}
-              </span>
-            </div>
-          )}
 
           {/* Primary Timer Controls */}
           <div className="flex flex-wrap items-center justify-center gap-2.5 mt-7">
@@ -347,10 +375,11 @@ export function FocusSanctuaryView({
             {isBreak ? (
               <button
                 type="button"
-                onClick={onEndBreak}
-                className="inline-flex items-center gap-1.5 px-4 py-3 rounded-xl text-sm font-medium border border-stone-strong text-ink hover:bg-linen transition-colors whitespace-nowrap"
+                onClick={() => onEndBreakAndResume(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-3 rounded-xl text-sm font-semibold bg-ink text-paper hover:bg-ink/90 transition-colors whitespace-nowrap"
               >
-                <span>Back to Focus</span>
+                <Play className="w-4 h-4" />
+                <span>Resume Task Now</span>
               </button>
             ) : (
               <button
@@ -365,62 +394,163 @@ export function FocusSanctuaryView({
             )}
           </div>
 
-          {/* Post-Session Guided Break & Break Reset Menu Card */}
-          {!isBreak && focus.remainingSeconds === 0 && (
+          {/* 1-Click Context Re-Entry Card when Guided Break Ends */}
+          {isBreak && focus.remainingSeconds === 0 && selectedTask && (
             <div className="w-full mt-7 pt-6 border-t border-stone-border text-left space-y-3">
-              <div className="flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-sage" />
-                <h2 className="font-display text-base font-semibold text-ink">
-                  Focus block finished. Take a bounded break?
-                </h2>
-              </div>
-              <p className="text-xs text-umber">
-                Pick one quick reset so your break feels restorative and brings you back gently:
+              <p className="text-xs font-semibold uppercase tracking-wide text-sage">
+                Ready to jump right back in?
               </p>
-              <div className="flex flex-wrap gap-1.5">
-                {breakMenu.map((item) => {
-                  const chosen = selectedBreakActivity === item;
-                  return (
-                    <button
-                      key={item}
-                      type="button"
-                      onClick={() => setSelectedBreakActivity(item)}
-                      className={`px-2.5 py-1.5 rounded-lg text-xs border transition-colors ${
-                        chosen
-                          ? 'bg-ochre-soft border-ochre/40 text-ink font-semibold'
-                          : 'bg-cream border-stone-border text-umber hover:text-ink'
-                      }`}
-                    >
-                      {item}
-                    </button>
-                  );
-                })}
+              <div className="p-3.5 rounded-xl bg-cream border border-stone-border space-y-1">
+                <p className="text-sm font-semibold text-ink">{selectedTask.title}</p>
+                {selectedStep && (
+                  <p className="text-xs text-umber">Next step: {selectedStep.label}</p>
+                )}
+                {selectedTask.resumeNote && (
+                  <p className="text-xs text-sage-dark font-medium pt-0.5">
+                    Where you left off: “{selectedTask.resumeNote}”
+                  </p>
+                )}
               </div>
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => onStartBreak(3, selectedBreakActivity)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-ochre text-white hover:opacity-90"
-                >
-                  <Coffee className="w-3.5 h-3.5" />
-                  <span>3-Min Guided Break</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onStartBreak(5, selectedBreakActivity)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border border-stone-strong text-ink hover:bg-linen"
-                >
-                  <Coffee className="w-3.5 h-3.5" />
-                  <span>5-Min Guided Break</span>
-                </button>
+              <button
+                type="button"
+                onClick={() => onEndBreakAndResume(true)}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-xs font-semibold bg-sage text-white hover:bg-sage-dark"
+              >
+                <Play className="w-3.5 h-3.5" />
+                <span>Resume Where I Left Off</span>
+              </button>
+            </div>
+          )}
+
+          {/* Real Post-Session Body-Double Check-In + Guided Break Picker */}
+          {!isBreak && focus.remainingSeconds === 0 && (
+            <div className="w-full mt-7 pt-6 border-t border-stone-border text-left space-y-5">
+              {focus.awaitingCheckIn && selectedTask && selectedStep && (
+                <div className="p-4 rounded-xl bg-sage-soft/60 border border-sage/25 space-y-3">
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-sage" />
+                    <h2 className="font-display text-base font-semibold text-ink">
+                      Quick Check-In: How did that {focus.lastCompletedMinutes ?? Math.max(1, Math.round(focus.durationSeconds / 60))}-min block go?
+                    </h2>
+                  </div>
+                  <p className="text-xs text-umber">
+                    Step: <strong className="text-ink">{selectedStep.label}</strong>
+                  </p>
+
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onCompleteCurrentStep(
+                          selectedTask.id,
+                          selectedStep.id,
+                          Math.max(1, Math.round(totalElapsedSeconds / 60) || focus.lastCompletedMinutes || 5)
+                        );
+                        onDismissCheckIn();
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-sage text-white hover:bg-sage-dark"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Finished this step</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onShrinkStep(selectedTask.id, selectedStep.id);
+                        onDismissCheckIn();
+                      }}
+                      className="px-3 py-2 rounded-lg text-xs font-medium border border-stone-strong bg-paper text-ink hover:bg-linen"
+                    >
+                      Hit a snag — shrink step
+                    </button>
+                  </div>
+
+                  {/* Save "where I left off" breadcrumb if still in progress */}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (checkInProgressNote.trim()) {
+                        onSaveResumeNote(selectedTask.id, checkInProgressNote.trim());
+                      }
+                      setCheckInProgressNote('');
+                      onDismissCheckIn();
+                    }}
+                    className="flex items-center gap-2 pt-1"
+                  >
+                    <input
+                      type="text"
+                      value={checkInProgressNote}
+                      onChange={(e) => setCheckInProgressNote(e.target.value)}
+                      placeholder="Made partial progress? Jot where you left off..."
+                      className="flex-1 min-w-0 px-3 py-1.5 text-xs bg-paper border border-stone-border rounded-lg text-ink"
+                    />
+                    <button
+                      type="submit"
+                      className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-ink text-paper hover:bg-ink/90 whitespace-nowrap"
+                    >
+                      Save Note
+                    </button>
+                  </form>
+                </div>
+              )}
+
+              {/* Guided Break Menu */}
+              <div className="space-y-3">
+                <div className="flex items-center gap-2">
+                  <Coffee className="w-4 h-4 text-ochre" />
+                  <h2 className="font-display text-base font-semibold text-ink">
+                    Take a bounded break?
+                  </h2>
+                </div>
+                <p className="text-xs text-umber">
+                  Pick one quick reset so your break feels restorative and brings you back right where you paused:
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {breakMenu.map((item) => {
+                    const chosen = selectedBreakActivity === item;
+                    return (
+                      <button
+                        key={item}
+                        type="button"
+                        onClick={() => setSelectedBreakActivity(item)}
+                        className={`px-2.5 py-1.5 rounded-lg text-xs border transition-colors ${
+                          chosen
+                            ? 'bg-ochre-soft border-ochre/40 text-ink font-semibold'
+                            : 'bg-cream border-stone-border text-umber hover:text-ink'
+                        }`}
+                      >
+                        {item}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => onStartBreak(3, selectedBreakActivity)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-ochre text-white hover:opacity-90"
+                  >
+                    <Coffee className="w-3.5 h-3.5" />
+                    <span>3-Min Guided Break</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onStartBreak(5, selectedBreakActivity)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border border-stone-strong text-ink hover:bg-linen"
+                  >
+                    <Coffee className="w-3.5 h-3.5" />
+                    <span>5-Min Guided Break</span>
+                  </button>
+                </div>
               </div>
             </div>
           )}
         </section>
 
-        {/* Right Column: Single-Task Anchor, Distraction Parking Lot & Audio/Ambient Controls */}
+        {/* Right Column: Current Anchor + Breadcrumb, Parking Lot & Soundscapes */}
         <div className="lg:col-span-5 space-y-5">
-          {/* Active Task & Single Micro-Step Anchor */}
+          {/* Active Task, Single Step Anchor & Interruption Breadcrumb */}
           <section className="bg-paper border border-stone-border rounded-xl p-5 sm:p-6 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h2 className="font-display text-lg font-semibold text-ink">Current Anchor</h2>
@@ -471,8 +601,8 @@ export function FocusSanctuaryView({
                           onCompleteCurrentStep(
                             selectedTask.id,
                             selectedStep.id,
-                            focus.elapsedFocusSeconds >= 45
-                              ? Math.max(1, Math.round(focus.elapsedFocusSeconds / 60))
+                            totalElapsedSeconds >= 45
+                              ? Math.max(1, Math.round(totalElapsedSeconds / 60))
                               : undefined
                           )
                         }
@@ -492,6 +622,35 @@ export function FocusSanctuaryView({
                         onQuickSprint={onQuickSprint}
                       />
                     </div>
+
+                    {/* Interruption Recovery Breadcrumb */}
+                    <form onSubmit={handleSaveBreadcrumb} className="pt-3 border-t border-stone-border/70 space-y-1.5">
+                      <label htmlFor="focus-breadcrumb" className="flex items-center gap-1.5 text-xs font-medium text-umber">
+                        <Bookmark className="w-3.5 h-3.5 text-sage" />
+                        <span>Where I left off (for interruptions)</span>
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          id="focus-breadcrumb"
+                          type="text"
+                          value={breadcrumbInput}
+                          onChange={(e) => setBreadcrumbInput(e.target.value)}
+                          placeholder="e.g., Finished paragraph 2, open Q3 sheet next..."
+                          className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-cream border border-stone-border rounded-lg text-ink placeholder:text-umber/65"
+                        />
+                        <button
+                          type="submit"
+                          className="px-2.5 py-1.5 rounded-lg text-xs font-medium border border-stone-strong text-ink hover:bg-linen whitespace-nowrap"
+                        >
+                          Save
+                        </button>
+                      </div>
+                      {breadcrumbSaved && (
+                        <p className="text-[11px] text-sage-dark font-medium" role="status">
+                          Breadcrumb saved—you’ll see it right here when you return.
+                        </p>
+                      )}
+                    </form>
 
                     {anchorShrinkError && (
                       <p className="text-xs text-clay font-medium" role="alert">
@@ -544,27 +703,29 @@ export function FocusSanctuaryView({
           <section className="bg-paper border border-stone-border rounded-xl p-5 sm:p-6 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h2 className="font-display text-lg font-semibold text-ink">Soundscapes & Audio Cues</h2>
-              {chimeStyle === 'mute' && ambientSound === 'off' ? (
+              {chimeStyle === 'mute' && !isAmbientPlaying ? (
                 <VolumeX className="w-4 h-4 text-umber" />
               ) : (
                 <Volume2 className="w-4 h-4 text-sage" />
               )}
             </div>
 
-            {/* Ambient Noise Selector */}
+            {/* Ambient Noise Selector (explicit session playback; never lies after page reload) */}
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs text-umber">
                 <span className="inline-flex items-center gap-1.5 font-medium">
                   <Waves className="w-3.5 h-3.5 text-sage" />
                   <span>Background soundscape</span>
                 </span>
-                {ambientSound !== 'off' && (
-                  <span className="font-mono tabular-nums">{Math.round(ambientVolume * 100)}%</span>
+                {isAmbientPlaying && (
+                  <span className="font-mono tabular-nums text-sage-dark font-medium">
+                    Playing · {Math.round(ambientVolume * 100)}%
+                  </span>
                 )}
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {AMBIENT_OPTIONS.map((opt) => {
-                  const active = ambientSound === opt.id;
+                  const active = (isAmbientPlaying ? ambientSound : 'off') === opt.id;
                   return (
                     <button
                       key={opt.id}
@@ -581,7 +742,7 @@ export function FocusSanctuaryView({
                   );
                 })}
               </div>
-              {ambientSound !== 'off' && (
+              {isAmbientPlaying && (
                 <input
                   type="range"
                   min={0.05}
