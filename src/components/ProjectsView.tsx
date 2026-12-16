@@ -18,15 +18,18 @@ interface ProjectsViewProps {
   onToggleStep: (taskId: string, stepId: string) => void;
   onShrinkStep: (taskId: string, stepId: string) => void;
   onStuckRescue: (taskId: string, stepId: string, reason: StuckReason) => void;
+  onApplyLocalShrink: (taskId: string, stepId: string, reason?: StuckReason) => void;
   onQuickSprint: (taskId: string, stepId: string, minutes: number, modeLabel?: string) => void;
   onAddStep: (taskId: string, label: string, minutes: number) => void;
   onUpdateTask: (
     taskId: string,
-    patch: Partial<Pick<Task, 'title' | 'notes' | 'dueLabel' | 'recurrence' | 'energyLevel' | 'timeBlock'>>
+    patch: Partial<
+      Pick<Task, 'title' | 'notes' | 'dueLabel' | 'dueDate' | 'recurrence' | 'energyLevel' | 'timeBlock'>
+    >
   ) => void;
   onUpdateStep: (taskId: string, stepId: string, label: string, minutes: number) => void;
   onDeleteStep: (taskId: string, stepId: string) => void;
-  onMoveStepToTop: (taskId: string, stepId: string) => void;
+  onMoveStep: (taskId: string, stepId: string, direction: 'up' | 'down' | 'top') => void;
   onChangeCategory: (taskId: string, newCategory: TaskCategory) => void;
   onDeleteTask: (taskId: string) => void;
   onStartFocus: (taskId: string, stepId?: string) => void;
@@ -34,7 +37,7 @@ interface ProjectsViewProps {
     title: string,
     notes: string,
     steps: string[],
-    meta?: { dueLabel?: string; recurrence?: RecurrenceRule; energyLevel?: EnergyLevel }
+    meta?: { dueLabel?: string; dueDate?: string; recurrence?: RecurrenceRule; energyLevel?: EnergyLevel }
   ) => void;
 }
 
@@ -46,12 +49,13 @@ export function ProjectsView({
   onToggleStep,
   onShrinkStep,
   onStuckRescue,
+  onApplyLocalShrink,
   onQuickSprint,
   onAddStep,
   onUpdateTask,
   onUpdateStep,
   onDeleteStep,
-  onMoveStepToTop,
+  onMoveStep,
   onChangeCategory,
   onDeleteTask,
   onStartFocus,
@@ -60,6 +64,7 @@ export function ProjectsView({
   const [showForm, setShowForm] = useState(false);
   const [title, setTitle] = useState('');
   const [notes, setNotes] = useState('');
+  const [dueDate, setDueDate] = useState('');
   const [dueLabel, setDueLabel] = useState('');
   const [recurrence, setRecurrence] = useState<RecurrenceRule>('none');
   const [stepsRaw, setStepsRaw] = useState('');
@@ -81,6 +86,7 @@ export function ProjectsView({
         ? steps
         : ['Spend 2 minutes opening the files or gathering what you need', 'Complete the first small section'],
       {
+        dueDate: dueDate || undefined,
         dueLabel: dueLabel.trim() || undefined,
         recurrence,
         energyLevel: 'high',
@@ -89,6 +95,7 @@ export function ProjectsView({
 
     setTitle('');
     setNotes('');
+    setDueDate('');
     setDueLabel('');
     setRecurrence('none');
     setStepsRaw('');
@@ -159,17 +166,30 @@ export function ProjectsView({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label htmlFor="project-due-date" className="block text-xs font-medium text-umber mb-1.5">
+                Target date (optional)
+              </label>
+              <input
+                id="project-due-date"
+                type="date"
+                value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)}
+                className="w-full px-3.5 py-2.5 text-sm bg-cream border border-stone-border rounded-lg text-ink"
+              />
+            </div>
+
             <div>
               <label htmlFor="project-due" className="block text-xs font-medium text-umber mb-1.5">
-                Gentle target date (optional)
+                Time / note (optional)
               </label>
               <input
                 id="project-due"
                 type="text"
                 value={dueLabel}
                 onChange={(e) => setDueLabel(e.target.value)}
-                placeholder="e.g., Friday · 5pm"
+                placeholder="e.g., by 5pm"
                 className="w-full px-3.5 py-2.5 text-sm bg-cream border border-stone-border rounded-lg text-ink"
               />
             </div>
@@ -243,12 +263,13 @@ export function ProjectsView({
               onToggleStep={onToggleStep}
               onShrinkStep={onShrinkStep}
               onStuckRescue={onStuckRescue}
+              onApplyLocalShrink={onApplyLocalShrink}
               onQuickSprint={onQuickSprint}
               onAddStep={onAddStep}
               onUpdateTask={onUpdateTask}
               onUpdateStep={onUpdateStep}
               onDeleteStep={onDeleteStep}
-              onMoveStepToTop={onMoveStepToTop}
+              onMoveStep={onMoveStep}
               onChangeCategory={onChangeCategory}
               onDeleteTask={onDeleteTask}
               onStartFocus={onStartFocus}

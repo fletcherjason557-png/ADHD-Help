@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  BarChart3,
   Bell,
   Clock,
   Cloud,
   Coffee,
   Download,
+  Keyboard,
   Loader2,
   Moon,
   Plus,
@@ -15,13 +18,18 @@ import {
   Volume2,
 } from 'lucide-react';
 import type { AppState, ChimeStyle, NudgeSettings, UserProfile } from '../types';
-import { getTimeCalibrationSummary, normalizeAppState } from '../lib/store';
+import {
+  getTimeCalibrationSummary,
+  getWeeklyAndChronotypeInsights,
+  normalizeAppState,
+} from '../lib/store';
 import {
   getBrowserNotificationPermission,
   playSoftChime,
   requestBrowserNotificationPermission,
 } from '../lib/audio';
 import {
+  SyncConflictError,
   generateSyncCode,
   loadSyncMeta,
   pullSyncState,
@@ -32,6 +40,7 @@ interface SettingsAndInsightsViewProps {
   profile: UserProfile;
   nudgeSettings: NudgeSettings;
   fullState: AppState;
+  autoSyncStatus: string | null;
   onUpdateProfile: (patch: Partial<UserProfile>) => void;
   onUpdateNudgeSettings: (patch: Partial<NudgeSettings>) => void;
   onTriggerTestNudge: () => void;
@@ -50,6 +59,7 @@ export function SettingsAndInsightsView({
   profile,
   nudgeSettings,
   fullState,
+  autoSyncStatus,
   onUpdateProfile,
   onUpdateNudgeSettings,
   onTriggerTestNudge,
@@ -68,6 +78,7 @@ export function SettingsAndInsightsView({
   const [syncPassphrase, setSyncPassphrase] = useState('');
   const [syncBusy, setSyncBusy] = useState<'push' | 'pull' | null>(null);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const [syncConflict, setSyncConflict] = useState<string | null>(null);
 
   useEffect(() => {
     setNameInput(profile.name);
@@ -76,6 +87,11 @@ export function SettingsAndInsightsView({
   const calibration = useMemo(
     () => getTimeCalibrationSummary(profile.calibrationSamples),
     [profile.calibrationSamples]
+  );
+
+  const weeklyInsights = useMemo(
+    () => getWeeklyAndChronotypeInsights(profile.completionHistory),
+    [profile.completionHistory]
   );
 
   const handleSaveName = (e: React.FormEvent) => {
@@ -145,20 +161,25 @@ export function SettingsAndInsightsView({
     e.target.value = '';
   };
 
-  const handleSyncPush = async () => {
+  const handleSyncPush = async (force = false) => {
     const code = syncCode.trim() || generateSyncCode();
     if (!syncCode.trim()) setSyncCode(code);
     setSyncBusy('push');
     setSyncMessage(null);
+    setSyncConflict(null);
     try {
-      await pushSyncState(code, fullState, syncPassphrase);
+      await pushSyncState(code, fullState, syncPassphrase, { force });
       setSyncMessage(
         syncPassphrase.trim()
           ? `Encrypted snapshot saved to "${code}". Use the same Sync Code + passphrase on another device.`
           : `Snapshot saved to "${code}". Enter this Sync Code on another device to pull your workspace.`
       );
     } catch (err) {
-      setSyncMessage(err instanceof Error ? err.message : 'Sync push failed.');
+      if (err instanceof SyncConflictError) {
+        setSyncConflict(err.message);
+      } else {
+        setSyncMessage(err instanceof Error ? err.message : 'Sync push failed.');
+      }
     } finally {
       setSyncBusy(null);
     }
@@ -167,6 +188,7 @@ export function SettingsAndInsightsView({
   const handleSyncPull = async () => {
     setSyncBusy('pull');
     setSyncMessage(null);
+    setSyncConflict(null);
     try {
       const { state } = await pullSyncState(syncCode, syncPassphrase);
       onImportState(normalizeAppState(state));
@@ -500,6 +522,87 @@ export function SettingsAndInsightsView({
               </p>
             )}
           </section>
+          {/* Weekly Rhythm & Natural Focus Window (Strictly Non-Gamified) */}
+          <section className="bg-paper border border-stone-border rounded-xl p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="font-display text-lg font-semibold text-ink">
+                  Weekly Rhythm & Focus Window
+                </h2>
+                <p className="text-xs text-umber">
+                  Quiet days are neutral—this simply shows when your energy naturally flows.
+                </p>
+              </div>
+              <BarChart3 className="w-4.5 h-4.5 text-sage shrink-0" />
+            </div>
+
+            {(() => {
+              const maxSteps = Math.max(1, ...weeklyInsights.days.map((d) => d.steps));
+              return (
+                <div className="grid grid-cols-7 gap-2 items-end pt-2" aria-label="Steps completed over the last 7 days">
+                  {weeklyInsights.days.map((day) => {
+                    const heightPct = day.steps > 0 ? Math.max(18, Math.round((day.steps / maxSteps) * 100)) : 8;
+                    return (
+                      <div key={day.date} className="flex flex-col items-center gap-1.5">
+                        <span className="text-[10px] font-mono tabular-nums text-umber">
+                          {day.steps > 0 ? day.steps : '·'}
+                        </span>
+                        <div className="w-full h-16 flex items-end justify-center">
+                          <div
+                            title={`${day.dayLabel}: ${day.steps} steps, ${day.focusMinutes}m focused`}
+                            className={`w-full max-w-[26px] rounded-t-md transition-all ${
+                              day.steps > 0 ? 'bg-sage/80' : 'bg-linen'
+                            }`}
+                            style={{ height: `${heightPct}%` }}
+                          />
+                        </div>
+                        <span className="text-[11px] font-medium text-umber">{day.dayLabel}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
+
+            {weeklyInsights.peakWindow ? (
+              <div className="p-3 rounded-lg bg-sage-soft/60 border border-sage/20 space-y-1 text-xs">
+                <p className="font-semibold text-sage-dark">
+                  Peak Focus Window: {weeklyInsights.peakWindow.label} ({weeklyInsights.peakWindow.sharePct}% of completions)
+                </p>
+                <p className="text-ink/85 leading-relaxed">{weeklyInsights.peakWindow.advice}</p>
+              </div>
+            ) : (
+              <p className="text-xs text-umber leading-relaxed">
+                Finish at least 5 steps or focus sessions and Hearth will spot your natural peak focus window here.
+              </p>
+            )}
+          </section>
+
+          {/* Compact Keyboard Shortcuts Reference */}
+          <section className="bg-paper border border-stone-border rounded-xl p-5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-display text-base font-semibold text-ink">Keyboard Shortcuts</h2>
+              <Keyboard className="w-4 h-4 text-sage" />
+            </div>
+            <div className="grid grid-cols-2 gap-2 text-xs text-umber">
+              <div className="flex items-center justify-between bg-cream px-2.5 py-1.5 rounded-md border border-stone-border">
+                <span>Brain Dump</span>
+                <kbd className="font-mono text-[11px] font-semibold text-ink">B</kbd>
+              </div>
+              <div className="flex items-center justify-between bg-cream px-2.5 py-1.5 rounded-md border border-stone-border">
+                <span>One Thing Mode</span>
+                <kbd className="font-mono text-[11px] font-semibold text-ink">O</kbd>
+              </div>
+              <div className="flex items-center justify-between bg-cream px-2.5 py-1.5 rounded-md border border-stone-border">
+                <span>Focus Timer</span>
+                <kbd className="font-mono text-[11px] font-semibold text-ink">F</kbd>
+              </div>
+              <div className="flex items-center justify-between bg-cream px-2.5 py-1.5 rounded-md border border-stone-border">
+                <span>Switch Tabs</span>
+                <kbd className="font-mono text-[11px] font-semibold text-ink">1 – 5</kbd>
+              </div>
+            </div>
+          </section>
         </div>
       </div>
 
@@ -560,11 +663,18 @@ export function SettingsAndInsightsView({
       {/* Cross-Device Sync Vault + Local Backup & Reset */}
       <section className="bg-paper border border-stone-border rounded-xl p-6 space-y-5">
         <div className="space-y-3">
-          <div className="flex items-center gap-2">
-            <Cloud className="w-4.5 h-4.5 text-sage" />
-            <h2 className="font-display text-lg font-semibold text-ink">
-              Cross-Device Sync Vault (Optional)
-            </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Cloud className="w-4.5 h-4.5 text-sage" />
+              <h2 className="font-display text-lg font-semibold text-ink">
+                Cross-Device Sync Vault (Optional)
+              </h2>
+            </div>
+            {autoSyncStatus && (
+              <span className="text-xs font-medium text-sage-dark bg-sage-soft/70 px-2.5 py-0.5 rounded-full">
+                {autoSyncStatus}
+              </span>
+            )}
           </div>
           <p className="text-xs text-umber">
             Capture on mobile, work on desktop—zero account needed. Add an optional passphrase to encrypt your snapshot client-side before syncing.
@@ -581,7 +691,7 @@ export function SettingsAndInsightsView({
                   type="text"
                   value={syncCode}
                   onChange={(e) => setSyncCode(e.target.value)}
-                  placeholder="e.g., sage-lantern-4821"
+                  placeholder="e.g., sage-lantern-a4f812b0"
                   className="flex-1 min-w-0 px-3 py-2 text-xs font-mono bg-cream border border-stone-border rounded-lg text-ink"
                 />
                 <button
@@ -609,10 +719,24 @@ export function SettingsAndInsightsView({
             </div>
           </div>
 
+          <label className="flex items-start gap-2.5 text-xs text-umber cursor-pointer pt-1">
+            <input
+              type="checkbox"
+              checked={nudgeSettings.autoSyncEnabled}
+              disabled={!syncCode.trim() || Boolean(syncPassphrase.trim())}
+              onChange={(e) => onUpdateNudgeSettings({ autoSyncEnabled: e.target.checked })}
+              className="mt-0.5 w-4 h-4 accent-sage rounded shrink-0"
+            />
+            <span>
+              <strong className="text-ink font-medium">Auto-sync changes in the background</strong>{' '}
+              (pushes 4s after edits when using a Sync Code without a passphrase; encrypted vaults stay manual so your passphrase is never stored on disk).
+            </span>
+          </label>
+
           <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
-              onClick={handleSyncPush}
+              onClick={() => handleSyncPush(false)}
               disabled={syncBusy !== null}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-sage text-white hover:bg-sage-dark disabled:opacity-50"
             >
@@ -631,11 +755,46 @@ export function SettingsAndInsightsView({
             </button>
           </div>
 
+          {syncConflict && (
+            <div
+              role="alert"
+              className="p-3.5 rounded-xl bg-ochre-soft/75 border border-ochre/35 space-y-2.5 text-xs"
+            >
+              <div className="flex items-start gap-2 text-ink">
+                <AlertTriangle className="w-4 h-4 text-ochre shrink-0 mt-0.5" />
+                <span>{syncConflict}</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleSyncPull}
+                  disabled={syncBusy !== null}
+                  className="px-3 py-1.5 rounded-lg font-semibold bg-sage text-white hover:bg-sage-dark"
+                >
+                  Pull Newer Version
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSyncPush(true)}
+                  disabled={syncBusy !== null}
+                  className="px-3 py-1.5 rounded-lg font-semibold border border-stone-strong bg-paper text-ink hover:bg-linen"
+                >
+                  Force Overwrite Vault
+                </button>
+              </div>
+            </div>
+          )}
+
           {syncMessage && (
             <p className="text-xs text-sage-dark font-medium" role="status">
               {syncMessage}
             </p>
           )}
+
+          <p className="text-[11px] text-umber/90 leading-relaxed">
+            Storage note: Sync Vault uses the server’s configured storage directory (set{' '}
+            <code className="font-mono text-ink">SYNC_DATA_DIR</code> on a persistent volume when self-hosting). On ephemeral hosting containers, use Export JSON Backup below for long-term archival.
+          </p>
         </div>
 
         <div className="pt-5 border-t border-stone-border/80 space-y-3">
