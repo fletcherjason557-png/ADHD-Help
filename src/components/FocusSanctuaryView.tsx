@@ -3,6 +3,7 @@ import {
   Bookmark,
   Check,
   Coffee,
+  Gift,
   Maximize2,
   Minimize2,
   Pause,
@@ -10,6 +11,7 @@ import {
   Plus,
   RotateCcw,
   Sparkles,
+  Target,
   Volume2,
   VolumeX,
   Waves,
@@ -43,12 +45,15 @@ interface FocusSanctuaryViewProps {
   onStartBreak: (minutes: number, activity: string) => void;
   onEndBreakAndResume: (autoRun: boolean) => void;
   onDismissCheckIn: () => void;
+  onSetIntention: (intention: string) => void;
+  onSetAfterReward: (reward: string) => void;
   onSaveResumeNote: (taskId: string, note: string) => void;
   onToggleZenMode: () => void;
   onSelectTaskStep: (taskId: string, stepId?: string) => void;
   onCompleteCurrentStep: (taskId: string, stepId: string, actualMinutes?: number) => void;
   onShrinkStep: (taskId: string, stepId: string) => void;
   onStuckRescue: (taskId: string, stepId: string, reason: StuckReason) => void;
+  onApplyLocalShrink: (taskId: string, stepId: string, reason?: StuckReason) => void;
   onQuickSprint: (taskId: string, stepId: string, minutes: number, modeLabel?: string) => void;
   onParkDistraction: (thought: string) => void;
   onToggleHalfwayChime: () => void;
@@ -91,12 +96,15 @@ export function FocusSanctuaryView({
   onStartBreak,
   onEndBreakAndResume,
   onDismissCheckIn,
+  onSetIntention,
+  onSetAfterReward,
   onSaveResumeNote,
   onToggleZenMode,
   onSelectTaskStep,
   onCompleteCurrentStep,
   onShrinkStep,
   onStuckRescue,
+  onApplyLocalShrink,
   onQuickSprint,
   onParkDistraction,
   onToggleHalfwayChime,
@@ -186,7 +194,7 @@ export function FocusSanctuaryView({
 
   const anchorShrinkError =
     selectedTask && shrinkError && shrinkError.taskId === selectedTask.id
-      ? shrinkError.message
+      ? shrinkError
       : null;
 
   return (
@@ -394,6 +402,72 @@ export function FocusSanctuaryView({
             )}
           </div>
 
+          {/* Pre-Session Intention & After-Block Reward Pairing (Dopamine Bridge) */}
+          {!isBreak && focus.remainingSeconds > 0 && (
+            <div className="w-full mt-7 pt-5 border-t border-stone-border/80 text-left space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="focus-intention"
+                    className="flex items-center gap-1.5 text-xs font-medium text-umber mb-1"
+                  >
+                    <Target className="w-3.5 h-3.5 text-sage" />
+                    <span>One-line intention (optional)</span>
+                  </label>
+                  <input
+                    id="focus-intention"
+                    type="text"
+                    value={focus.intention ?? ''}
+                    onChange={(e) => onSetIntention(e.target.value)}
+                    placeholder="In this block I only need to..."
+                    className="w-full px-3 py-2 text-xs bg-cream border border-stone-border rounded-lg text-ink placeholder:text-umber/65"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="focus-after-reward"
+                    className="flex items-center gap-1.5 text-xs font-medium text-umber mb-1"
+                  >
+                    <Gift className="w-3.5 h-3.5 text-ochre" />
+                    <span>After this block (reward pairing)</span>
+                  </label>
+                  <input
+                    id="focus-after-reward"
+                    type="text"
+                    value={focus.afterReward ?? ''}
+                    onChange={(e) => onSetAfterReward(e.target.value)}
+                    placeholder="e.g., Fresh tea, stretch, 1 song..."
+                    className="w-full px-3 py-2 text-xs bg-cream border border-stone-border rounded-lg text-ink placeholder:text-umber/65"
+                  />
+                </div>
+              </div>
+
+              {breakMenu.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-umber mr-0.5">Quick pick:</span>
+                  {breakMenu.slice(0, 3).map((item) => {
+                    const active = focus.afterReward === item;
+                    return (
+                      <button
+                        key={item}
+                        type="button"
+                        onClick={() => onSetAfterReward(active ? '' : item)}
+                        className={`px-2 py-1 rounded-md text-[11px] border transition-colors ${
+                          active
+                            ? 'bg-ochre-soft border-ochre/40 text-ink font-semibold'
+                            : 'bg-cream border-stone-border text-umber hover:text-ink'
+                        }`}
+                      >
+                        {item}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* 1-Click Context Re-Entry Card when Guided Break Ends */}
           {isBreak && focus.remainingSeconds === 0 && selectedTask && (
             <div className="w-full mt-7 pt-6 border-t border-stone-border text-left space-y-3">
@@ -425,6 +499,15 @@ export function FocusSanctuaryView({
           {/* Real Post-Session Body-Double Check-In + Guided Break Picker */}
           {!isBreak && focus.remainingSeconds === 0 && (
             <div className="w-full mt-7 pt-6 border-t border-stone-border text-left space-y-5">
+              {focus.afterReward && (
+                <div className="px-4 py-3 rounded-xl bg-ochre-soft/75 border border-ochre/30 flex items-center gap-2.5 text-xs text-ink">
+                  <Gift className="w-4 h-4 text-ochre shrink-0" />
+                  <span>
+                    <strong>Time for your after-block reset:</strong> {focus.afterReward}
+                  </span>
+                </div>
+              )}
+
               {focus.awaitingCheckIn && selectedTask && selectedStep && (
                 <div className="p-4 rounded-xl bg-sage-soft/60 border border-sage/25 space-y-3">
                   <div className="flex items-center gap-2">
@@ -436,6 +519,11 @@ export function FocusSanctuaryView({
                   <p className="text-xs text-umber">
                     Step: <strong className="text-ink">{selectedStep.label}</strong>
                   </p>
+                  {focus.intention && (
+                    <p className="text-xs text-sage-dark">
+                      Intention: “{focus.intention}”
+                    </p>
+                  )}
 
                   <div className="flex flex-wrap gap-2">
                     <button
@@ -653,9 +741,25 @@ export function FocusSanctuaryView({
                     </form>
 
                     {anchorShrinkError && (
-                      <p className="text-xs text-clay font-medium" role="alert">
-                        {anchorShrinkError}
-                      </p>
+                      <div
+                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-clay-soft/50 border border-clay/25 text-xs"
+                        role="alert"
+                      >
+                        <span className="text-clay-dark font-medium">{anchorShrinkError.message}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onApplyLocalShrink(
+                              selectedTask.id,
+                              anchorShrinkError.stepId,
+                              anchorShrinkError.reason
+                            )
+                          }
+                          className="px-2.5 py-1 rounded-md bg-paper border border-stone-strong text-ink font-semibold hover:bg-linen whitespace-nowrap"
+                        >
+                          Use local breakdown
+                        </button>
+                      </div>
                     )}
                   </div>
                 ) : (

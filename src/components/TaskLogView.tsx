@@ -22,15 +22,18 @@ interface TaskLogViewProps {
   onToggleStep: (taskId: string, stepId: string) => void;
   onShrinkStep: (taskId: string, stepId: string) => void;
   onStuckRescue: (taskId: string, stepId: string, reason: StuckReason) => void;
+  onApplyLocalShrink: (taskId: string, stepId: string, reason?: StuckReason) => void;
   onQuickSprint: (taskId: string, stepId: string, minutes: number, modeLabel?: string) => void;
   onAddStep: (taskId: string, label: string, minutes: number) => void;
   onUpdateTask: (
     taskId: string,
-    patch: Partial<Pick<Task, 'title' | 'notes' | 'dueLabel' | 'recurrence' | 'energyLevel' | 'timeBlock'>>
+    patch: Partial<
+      Pick<Task, 'title' | 'notes' | 'dueLabel' | 'dueDate' | 'recurrence' | 'energyLevel' | 'timeBlock'>
+    >
   ) => void;
   onUpdateStep: (taskId: string, stepId: string, label: string, minutes: number) => void;
   onDeleteStep: (taskId: string, stepId: string) => void;
-  onMoveStepToTop: (taskId: string, stepId: string) => void;
+  onMoveStep: (taskId: string, stepId: string, direction: 'up' | 'down' | 'top') => void;
   onStartFocus: (taskId: string, stepId?: string) => void;
   onChangeCategory: (taskId: string, newCategory: TaskCategory) => void;
   onSwapIntoDaily: (promoteId: string, demoteDailyId: string) => void;
@@ -42,7 +45,13 @@ interface TaskLogViewProps {
     notes: string,
     category: TaskCategory,
     steps: string[],
-    meta?: { dueLabel?: string; recurrence?: RecurrenceRule; energyLevel?: EnergyLevel; timeBlock?: TimeBlock }
+    meta?: {
+      dueLabel?: string;
+      dueDate?: string;
+      recurrence?: RecurrenceRule;
+      energyLevel?: EnergyLevel;
+      timeBlock?: TimeBlock;
+    }
   ) => void;
   onAddRoutineTemplate: (template: RoutineTemplate) => void;
   onOpenBrainDump: () => void;
@@ -50,6 +59,7 @@ interface TaskLogViewProps {
 
 type LogFilter = 'all' | 'daily' | 'project' | 'later' | 'completed';
 type EnergyFilter = 'all' | EnergyLevel;
+type SortMode = 'recent' | 'due' | 'shortest';
 
 export function TaskLogView({
   tasks,
@@ -60,12 +70,13 @@ export function TaskLogView({
   onToggleStep,
   onShrinkStep,
   onStuckRescue,
+  onApplyLocalShrink,
   onQuickSprint,
   onAddStep,
   onUpdateTask,
   onUpdateStep,
   onDeleteStep,
-  onMoveStepToTop,
+  onMoveStep,
   onStartFocus,
   onChangeCategory,
   onSwapIntoDaily,
@@ -78,6 +89,7 @@ export function TaskLogView({
 }: TaskLogViewProps) {
   const [filter, setFilter] = useState<LogFilter>('all');
   const [energyFilter, setEnergyFilter] = useState<EnergyFilter>('all');
+  const [sortBy, setSortBy] = useState<SortMode>('recent');
   const [searchQuery, setSearchQuery] = useState('');
   const [showManualForm, setShowManualForm] = useState(false);
   const [showRoutines, setShowRoutines] = useState(false);
@@ -89,6 +101,7 @@ export function TaskLogView({
   const [energyLevel, setEnergyLevel] = useState<EnergyLevel>('steady');
   const [recurrence, setRecurrence] = useState<RecurrenceRule>('none');
   const [timeBlock, setTimeBlock] = useState<TimeBlock>('anytime');
+  const [dueDate, setDueDate] = useState('');
   const [dueLabel, setDueLabel] = useState('');
   const [stepsText, setStepsText] = useState('');
 
@@ -99,7 +112,7 @@ export function TaskLogView({
 
   const filteredTasks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return tasks.filter((task) => {
+    const list = tasks.filter((task) => {
       if (filter === 'completed' && task.status !== 'completed') return false;
       if (filter !== 'completed' && filter !== 'all' && (task.status !== 'active' || task.category !== filter)) {
         return false;
@@ -116,7 +129,20 @@ export function TaskLogView({
       const inSteps = task.microSteps.some((s) => s.label.toLowerCase().includes(q));
       return inTitle || inNotes || inSteps;
     });
-  }, [tasks, filter, energyFilter, searchQuery]);
+
+    if (sortBy === 'due') {
+      return [...list].sort((a, b) => {
+        if (a.dueDate && b.dueDate) return a.dueDate.localeCompare(b.dueDate);
+        if (a.dueDate) return -1;
+        if (b.dueDate) return 1;
+        return b.createdAt.localeCompare(a.createdAt);
+      });
+    }
+    if (sortBy === 'shortest') {
+      return [...list].sort((a, b) => a.estimatedMinutes - b.estimatedMinutes);
+    }
+    return list;
+  }, [tasks, filter, energyFilter, searchQuery, sortBy]);
 
   const handleManualSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -135,11 +161,13 @@ export function TaskLogView({
         energyLevel,
         recurrence,
         timeBlock,
+        dueDate: dueDate || undefined,
         dueLabel: dueLabel.trim() || undefined,
       }
     );
     setTitle('');
     setNotes('');
+    setDueDate('');
     setDueLabel('');
     setRecurrence('none');
     setTimeBlock('anytime');
@@ -330,7 +358,7 @@ export function TaskLogView({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
             <div>
               <label htmlFor="manual-task-timeblock" className="block text-xs font-medium text-umber mb-1.5">
                 Time of Day
@@ -382,16 +410,29 @@ export function TaskLogView({
             </div>
 
             <div>
+              <label htmlFor="manual-task-due-date" className="block text-xs font-medium text-umber mb-1.5">
+                Target date
+              </label>
+              <input
+                id="manual-task-due-date"
+                type="date"
+                value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)}
+                className="w-full px-3 py-2.5 text-sm bg-cream border border-stone-border rounded-lg text-ink"
+              />
+            </div>
+
+            <div>
               <label htmlFor="manual-task-due" className="block text-xs font-medium text-umber mb-1.5">
-                Due note (optional)
+                Time / note
               </label>
               <input
                 id="manual-task-due"
                 type="text"
                 value={dueLabel}
                 onChange={(e) => setDueLabel(e.target.value)}
-                placeholder="e.g., Today 4pm"
-                className="w-full px-3.5 py-2.5 text-sm bg-cream border border-stone-border rounded-lg text-ink"
+                placeholder="e.g., 4pm"
+                className="w-full px-3 py-2.5 text-sm bg-cream border border-stone-border rounded-lg text-ink"
               />
             </div>
           </div>
@@ -476,28 +517,46 @@ export function TaskLogView({
           </div>
         </div>
 
-        {/* Energy Filter Chips */}
-        <div className="flex flex-wrap items-center gap-1.5 text-xs">
-          <span className="text-umber mr-1">Energy:</span>
-          {(['all', 'low', 'steady', 'high'] as EnergyFilter[]).map((ef) => {
-            const active = energyFilter === ef;
-            const label =
-              ef === 'all' ? 'All' : ef === 'low' ? 'Low Fog' : ef === 'steady' ? 'Steady' : 'High Focus';
-            return (
-              <button
-                key={ef}
-                type="button"
-                onClick={() => setEnergyFilter(ef)}
-                className={`px-2.5 py-1 rounded-md border transition-colors ${
-                  active
-                    ? 'bg-sage-soft border-sage/40 text-sage-dark font-semibold'
-                    : 'bg-paper border-stone-border text-umber hover:text-ink'
-                }`}
-              >
-                {label}
-              </button>
-            );
-          })}
+        {/* Energy Filter Chips & Sort Mode */}
+        <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-umber mr-1">Energy:</span>
+            {(['all', 'low', 'steady', 'high'] as EnergyFilter[]).map((ef) => {
+              const active = energyFilter === ef;
+              const label =
+                ef === 'all' ? 'All' : ef === 'low' ? 'Low Fog' : ef === 'steady' ? 'Steady' : 'High Focus';
+              return (
+                <button
+                  key={ef}
+                  type="button"
+                  onClick={() => setEnergyFilter(ef)}
+                  className={`px-2.5 py-1 rounded-md border transition-colors ${
+                    active
+                      ? 'bg-sage-soft border-sage/40 text-sage-dark font-semibold'
+                      : 'bg-paper border-stone-border text-umber hover:text-ink'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <label htmlFor="task-log-sort" className="text-umber">
+              Sort:
+            </label>
+            <select
+              id="task-log-sort"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as SortMode)}
+              className="px-2.5 py-1 rounded-md border border-stone-border bg-paper text-ink text-xs font-medium"
+            >
+              <option value="recent">Recent</option>
+              <option value="due">Due Date</option>
+              <option value="shortest">Shortest First</option>
+            </select>
+          </div>
         </div>
       </div>
 
@@ -552,12 +611,13 @@ export function TaskLogView({
               onToggleStep={onToggleStep}
               onShrinkStep={onShrinkStep}
               onStuckRescue={onStuckRescue}
+              onApplyLocalShrink={onApplyLocalShrink}
               onQuickSprint={onQuickSprint}
               onAddStep={onAddStep}
               onUpdateTask={onUpdateTask}
               onUpdateStep={onUpdateStep}
               onDeleteStep={onDeleteStep}
-              onMoveStepToTop={onMoveStepToTop}
+              onMoveStep={onMoveStep}
               onStartFocus={onStartFocus}
               onChangeCategory={onChangeCategory}
               onSwapIntoDaily={onSwapIntoDaily}

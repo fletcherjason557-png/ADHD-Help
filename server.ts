@@ -10,7 +10,32 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const MODEL_NAME = process.env.GEMINI_MODEL || 'gemini-4-hydrogen';
-const SYNC_DIR = path.resolve(__dirname, '.hearthquest-sync');
+const SYNC_DIR = process.env.SYNC_DATA_DIR
+  ? path.resolve(process.env.SYNC_DATA_DIR)
+  : path.resolve(__dirname, '.hearthquest-sync');
+
+// Simple in-memory sliding-window rate limiter for /api/sync/* to block brute-force enumeration
+const syncRateBuckets = new Map<string, { count: number; resetAt: number }>();
+const SYNC_RATE_LIMIT = 30;
+const SYNC_RATE_WINDOW_MS = 60_000;
+
+function checkSyncRateLimit(req: express.Request, res: express.Response): boolean {
+  const ip = req.ip || req.socket.remoteAddress || 'unknown';
+  const now = Date.now();
+  const bucket = syncRateBuckets.get(ip);
+  if (!bucket || now > bucket.resetAt) {
+    syncRateBuckets.set(ip, { count: 1, resetAt: now + SYNC_RATE_WINDOW_MS });
+    return true;
+  }
+  if (bucket.count >= SYNC_RATE_LIMIT) {
+    res.status(429).json({
+      error: 'Too many sync requests from this device. Please wait a minute and try again.',
+    });
+    return false;
+  }
+  bucket.count += 1;
+  return true;
+}
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -88,7 +113,7 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
 
 function sanitizeSyncCode(raw: string): string | null {
   const cleaned = raw.trim().toLowerCase();
-  if (!/^[a-z0-9-]{4,48}$/.test(cleaned)) {
+  if (!/^[a-z0-9-]{8,64}$/.test(cleaned)) {
     return null;
   }
   return cleaned;
@@ -99,22 +124,31 @@ async function createServer() {
   app.use(express.json({ limit: '15mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, model: MODEL_NAME });
+    res.json({
+      ok: true,
+      model: MODEL_NAME,
+      persistentSyncDirConfigured: Boolean(process.env.SYNC_DATA_DIR),
+    });
   });
 
   // ============================================================================
-  // Optional Cross-Device Sync Vault (stores encrypted/serialized snapshots)
+  // Hardened Cross-Device Sync Vault (rate-limited + optimistic conflict checks)
   // ============================================================================
   app.put('/api/sync/:code', (req, res) => {
+    if (!checkSyncRateLimit(req, res)) return;
+
     const code = sanitizeSyncCode(String(req.params.code || ''));
     if (!code) {
       res.status(400).json({
-        error: 'Sync Code must be 4–48 lowercase letters, numbers, or hyphens (e.g. sage-lantern-4821).',
+        error: 'Sync Code must be 8–64 lowercase letters, numbers, or hyphens (e.g. sage-lantern-a4f8c1d2).',
       });
       return;
     }
 
     const payload = typeof req.body?.payload === 'string' ? req.body.payload : '';
+    const expectedUpdatedAt =
+      typeof req.body?.expectedUpdatedAt === 'string' ? req.body.expectedUpdatedAt.trim() : '';
+
     if (!payload || payload.length > 2_000_000) {
       res.status(400).json({ error: 'Sync snapshot is empty or exceeds size limit.' });
       return;
@@ -122,8 +156,25 @@ async function createServer() {
 
     try {
       fs.mkdirSync(SYNC_DIR, { recursive: true });
-      const updatedAt = new Date().toISOString();
       const target = path.join(SYNC_DIR, `${code}.json`);
+
+      // Optimistic concurrency check prevents silently overwriting newer device edits
+      if (expectedUpdatedAt && fs.existsSync(target)) {
+        try {
+          const existing = JSON.parse(fs.readFileSync(target, 'utf-8')) as { updatedAt?: string };
+          if (existing.updatedAt && existing.updatedAt > expectedUpdatedAt) {
+            res.status(409).json({
+              error: 'Another device saved a newer snapshot. Pull the latest version first, or click Force Save.',
+              serverUpdatedAt: existing.updatedAt,
+            });
+            return;
+          }
+        } catch {
+          // Ignore unreadable existing file
+        }
+      }
+
+      const updatedAt = new Date().toISOString();
       const temp = path.join(SYNC_DIR, `${code}.${Date.now()}.tmp`);
       fs.writeFileSync(temp, JSON.stringify({ updatedAt, payload }), 'utf-8');
       fs.renameSync(temp, target);
@@ -134,9 +185,11 @@ async function createServer() {
   });
 
   app.get('/api/sync/:code', (req, res) => {
+    if (!checkSyncRateLimit(req, res)) return;
+
     const code = sanitizeSyncCode(String(req.params.code || ''));
     if (!code) {
-      res.status(400).json({ error: 'Invalid Sync Code format.' });
+      res.status(400).json({ error: 'Invalid Sync Code format (must be 8–64 chars).' });
       return;
     }
 
@@ -159,7 +212,7 @@ async function createServer() {
   });
 
   // ============================================================================
-  // AI Brain Dump
+  // AI Brain Dump (now extracts structured ISO dueDate alongside dueLabel)
   // ============================================================================
   app.post('/api/ai/brain-dump', async (req, res) => {
     const dumpText = typeof req.body?.dumpText === 'string' ? req.body.dumpText.trim() : '';
@@ -184,18 +237,19 @@ async function createServer() {
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
-        error: 'Gemini API key is not configured. Please check Settings > Secrets, or add tasks manually.',
+        error: 'Gemini API key is not configured. Use Organize Locally below, or add tasks manually.',
       });
       return;
     }
 
     const remainingDailySlots = Math.max(0, dailyCap - activeDailyCount);
+    const todayIso = new Date().toISOString().slice(0, 10);
 
     try {
       const response = await withRetry(() =>
         ai.models.generateContent({
           model: MODEL_NAME,
-          contents: `Brain dump from user:\n"""\n${dumpText}\n"""\n\nOpen Daily Priority slots right now: ${remainingDailySlots} (cap: ${dailyCap}). Extract clear tasks with tiny starter micro-steps, energy tags, optional gentle due dates, and recurrence if mentioned.`,
+          contents: `Today's date: ${todayIso}\nBrain dump from user:\n"""\n${dumpText}\n"""\n\nOpen Daily Priority slots right now: ${remainingDailySlots} (cap: ${dailyCap}). Extract clear tasks with tiny starter micro-steps, energy tags, optional gentle due dates, and recurrence if mentioned.`,
           config: {
             thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             systemInstruction:
@@ -205,7 +259,7 @@ async function createServer() {
               '2. Category assignment: assign "project" to a dreaded, overdue, or large multi-step task (at most 1 big project per dump); assign "daily" to urgent or high-impact tasks today (respecting the remaining daily slots count); assign "later" to smaller errands or later items. ' +
               '3. Break EVERY task into 2 to 5 concrete, non-overwhelming micro-steps (2 to 10 minutes each). The very first micro-step MUST be an ultra-low-friction starter action (e.g., "Open the document and write a rough title"). ' +
               '4. Tag energyLevel as "low" (easy/quick/fog-friendly), "steady" (moderate focus), or "high" (deep focus or dreaded). ' +
-              '5. If the user mentions a deadline or time (e.g. "by 4pm", "Thursday", "tomorrow"), put a short calm label in dueLabel (e.g., "Today · 4pm" or "Thursday"); otherwise empty string. ' +
+              '5. If the user mentions a deadline or date (e.g. "today 4pm", "Thursday", "tomorrow"), put a short calm time note in dueLabel (e.g., "4pm" or "Thursday") AND resolve dueDate as YYYY-MM-DD based on today\'s date; otherwise empty strings. ' +
               '6. Set timeBlock to "morning", "afternoon", "evening", or "anytime". Set recurrence to "daily", "weekdays", "weekly", or "none" if repeating is mentioned. ' +
               '7. Use plain, practical everyday phrasing—no gamification, XP, or roleplay language. ' +
               '8. Provide a short, compassionate 1-sentence encouragement note.',
@@ -234,7 +288,11 @@ async function createServer() {
                       },
                       dueLabel: {
                         type: Type.STRING,
-                        description: 'Optional short deadline label like "Today 4pm" or empty string.',
+                        description: 'Optional short time/deadline note like "4pm" or empty string.',
+                      },
+                      dueDate: {
+                        type: Type.STRING,
+                        description: 'Optional resolved ISO date YYYY-MM-DD or empty string.',
                       },
                       timeBlock: {
                         type: Type.STRING,
@@ -300,6 +358,8 @@ async function createServer() {
             const rawRec = String(t.recurrence ?? 'none').toLowerCase();
             const recurrence =
               rawRec === 'daily' || rawRec === 'weekdays' || rawRec === 'weekly' ? rawRec : 'none';
+            const rawDueDate = typeof t.dueDate === 'string' ? t.dueDate.trim() : '';
+            const dueDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDueDate) ? rawDueDate : undefined;
 
             const microSteps = Array.isArray(t.microSteps)
               ? t.microSteps
@@ -318,6 +378,7 @@ async function createServer() {
               category,
               energyLevel,
               dueLabel: typeof t.dueLabel === 'string' ? t.dueLabel.trim().slice(0, 40) : '',
+              dueDate,
               timeBlock,
               recurrence,
               estimatedMinutes: Math.max(2, Math.min(180, totalStepMins || Number(t.estimatedMinutes) || 15)),
@@ -357,7 +418,7 @@ async function createServer() {
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
-        error: 'Gemini API key is not configured. Please check Settings > Secrets.',
+        error: 'Gemini API key is not configured. Use the local breakdown option or edit manually.',
       });
       return;
     }
@@ -417,7 +478,7 @@ async function createServer() {
   });
 
   // ============================================================================
-  // AI "I'm Stuck" Rescue (handles unclear, dreading, boring, or too_big)
+  // AI "I'm Stuck" Rescue
   // ============================================================================
   app.post('/api/ai/stuck-rescue', async (req, res) => {
     const taskTitle = typeof req.body?.taskTitle === 'string' ? req.body.taskTitle.trim() : '';
@@ -434,7 +495,7 @@ async function createServer() {
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
-        error: 'Gemini API key is not configured. Please check Settings > Secrets.',
+        error: 'Gemini API key is not configured. Use the local breakdown option below.',
       });
       return;
     }

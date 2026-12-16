@@ -60,15 +60,18 @@ interface TodayViewProps {
   onToggleStep: (taskId: string, stepId: string) => void;
   onShrinkStep: (taskId: string, stepId: string) => void;
   onStuckRescue: (taskId: string, stepId: string, reason: StuckReason) => void;
+  onApplyLocalShrink: (taskId: string, stepId: string, reason?: StuckReason) => void;
   onQuickSprint: (taskId: string, stepId: string, minutes: number, modeLabel?: string) => void;
   onAddStep: (taskId: string, label: string, minutes: number) => void;
   onUpdateTask: (
     taskId: string,
-    patch: Partial<Pick<Task, 'title' | 'notes' | 'dueLabel' | 'recurrence' | 'energyLevel' | 'timeBlock'>>
+    patch: Partial<
+      Pick<Task, 'title' | 'notes' | 'dueLabel' | 'dueDate' | 'recurrence' | 'energyLevel' | 'timeBlock'>
+    >
   ) => void;
   onUpdateStep: (taskId: string, stepId: string, label: string, minutes: number) => void;
   onDeleteStep: (taskId: string, stepId: string) => void;
-  onMoveStepToTop: (taskId: string, stepId: string) => void;
+  onMoveStep: (taskId: string, stepId: string, direction: 'up' | 'down' | 'top') => void;
   onStartFocus: (taskId: string, stepId?: string) => void;
   onChangeCategory: (taskId: string, newCategory: TaskCategory) => void;
   onSwapIntoDaily: (promoteId: string, demoteDailyId: string) => void;
@@ -104,12 +107,13 @@ export function TodayView({
   onToggleStep,
   onShrinkStep,
   onStuckRescue,
+  onApplyLocalShrink,
   onQuickSprint,
   onAddStep,
   onUpdateTask,
   onUpdateStep,
   onDeleteStep,
-  onMoveStepToTop,
+  onMoveStep,
   onStartFocus,
   onChangeCategory,
   onSwapIntoDaily,
@@ -536,9 +540,25 @@ export function TodayView({
               </div>
 
               {shrinkError && shrinkError.taskId === currentOneThing.task.id && (
-                <p className="text-xs text-clay font-medium" role="alert">
-                  {shrinkError.message}
-                </p>
+                <div
+                  className="inline-flex flex-wrap items-center justify-center gap-2 px-3 py-2 rounded-lg bg-clay-soft/50 border border-clay/25 text-xs"
+                  role="alert"
+                >
+                  <span className="text-clay-dark font-medium">{shrinkError.message}</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onApplyLocalShrink(
+                        currentOneThing.task.id,
+                        shrinkError.stepId,
+                        shrinkError.reason
+                      )
+                    }
+                    className="px-2.5 py-1 rounded-md bg-paper border border-stone-strong text-ink font-semibold hover:bg-linen whitespace-nowrap"
+                  >
+                    Use local breakdown
+                  </button>
+                </div>
               )}
             </>
           ) : (
@@ -684,12 +704,13 @@ export function TodayView({
                     onToggleStep={onToggleStep}
                     onShrinkStep={onShrinkStep}
                     onStuckRescue={onStuckRescue}
+                    onApplyLocalShrink={onApplyLocalShrink}
                     onQuickSprint={onQuickSprint}
                     onAddStep={onAddStep}
                     onUpdateTask={onUpdateTask}
                     onUpdateStep={onUpdateStep}
                     onDeleteStep={onDeleteStep}
-                    onMoveStepToTop={onMoveStepToTop}
+                    onMoveStep={onMoveStep}
                     onStartFocus={onStartFocus}
                     onChangeCategory={onChangeCategory}
                     onSwapIntoDaily={onSwapIntoDaily}
@@ -748,12 +769,13 @@ export function TodayView({
                 onToggleStep={onToggleStep}
                 onShrinkStep={onShrinkStep}
                 onStuckRescue={onStuckRescue}
+                onApplyLocalShrink={onApplyLocalShrink}
                 onQuickSprint={onQuickSprint}
                 onAddStep={onAddStep}
                 onUpdateTask={onUpdateTask}
                 onUpdateStep={onUpdateStep}
                 onDeleteStep={onDeleteStep}
-                onMoveStepToTop={onMoveStepToTop}
+                onMoveStep={onMoveStep}
                 onChangeCategory={onChangeCategory}
                 onDeleteTask={onDeleteTask}
                 onStartFocus={onStartFocus}

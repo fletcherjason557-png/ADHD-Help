@@ -2,8 +2,10 @@ import type {
   AppState,
   BrainDumpDraftTask,
   CalibrationSample,
+  CompletionEvent,
   FocusState,
   RoutineTemplate,
+  StuckReason,
   Task,
   TaskCategory,
   TimeBlock,
@@ -71,12 +73,56 @@ export const ROUTINE_TEMPLATES: RoutineTemplate[] = [
   },
 ];
 
-export function getTodayDateString(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
+export function formatDateISO(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+export function getTodayDateString(): string {
+  return formatDateISO(new Date());
+}
+
+export function addDaysISO(days: number, from = new Date()): string {
+  const copy = new Date(from.getFullYear(), from.getMonth(), from.getDate() + days);
+  return formatDateISO(copy);
+}
+
+/**
+ * Produces a calm, non-alarmist due status pill for structured ISO due dates.
+ */
+export function describeDueDate(dueDate: string | undefined, now = new Date()): {
+  label: string;
+  tone: 'today' | 'soon' | 'past' | 'future';
+  daysDiff: number;
+} | null {
+  if (!dueDate || !/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) return null;
+  const todayStr = formatDateISO(now);
+  const todayMs = new Date(`${todayStr}T00:00:00`).getTime();
+  const targetMs = new Date(`${dueDate}T00:00:00`).getTime();
+  if (!Number.isFinite(targetMs)) return null;
+
+  const daysDiff = Math.round((targetMs - todayMs) / (1000 * 60 * 60 * 24));
+  if (daysDiff === 0) return { label: 'Due today', tone: 'today', daysDiff };
+  if (daysDiff === 1) return { label: 'Due tomorrow', tone: 'soon', daysDiff };
+  if (daysDiff > 1 && daysDiff <= 6) {
+    const weekday = new Intl.DateTimeFormat('en-US', { weekday: 'short' }).format(
+      new Date(`${dueDate}T00:00:00`)
+    );
+    return { label: `Due ${weekday} (in ${daysDiff}d)`, tone: 'soon', daysDiff };
+  }
+  if (daysDiff < 0) {
+    return {
+      label: daysDiff === -1 ? 'Target was yesterday' : `Target was ${Math.abs(daysDiff)}d ago`,
+      tone: 'past',
+      daysDiff,
+    };
+  }
+  const formatted = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(
+    new Date(`${dueDate}T00:00:00`)
+  );
+  return { label: `Due ${formatted}`, tone: 'future', daysDiff };
 }
 
 export function getCurrentTimeBlock(now = new Date()): Exclude<TimeBlock, 'anytime'> {
@@ -169,6 +215,62 @@ export function getTimeCalibrationSummary(samples: CalibrationSample[]): {
   return { count: recent.length, avgEstimated, avgActual, ratio, insight };
 }
 
+/**
+ * Weekly rhythm (last 7 days) & natural focus window chronotype insight.
+ * Strictly non-gamified—no streaks or penalties for quiet days.
+ */
+export function getWeeklyAndChronotypeInsights(
+  history: CompletionEvent[],
+  now = new Date()
+): {
+  days: { date: string; dayLabel: string; steps: number; focusMinutes: number }[];
+  peakWindow: { label: string; sharePct: number; advice: string } | null;
+} {
+  const days: { date: string; dayLabel: string; steps: number; focusMinutes: number }[] = [];
+  for (let offset = 6; offset >= 0; offset--) {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset);
+    const dateStr = formatDateISO(d);
+    const dayLabel = new Intl.DateTimeFormat('en-US', { weekday: 'short' }).format(d);
+    const matching = history.filter((e) => e.date === dateStr);
+    const steps = matching.filter((e) => e.kind === 'step').length;
+    const focusMinutes = matching
+      .filter((e) => e.kind === 'sprint')
+      .reduce((sum, e) => sum + e.minutes, 0);
+    days.push({ date: dateStr, dayLabel, steps, focusMinutes });
+  }
+
+  if (history.length < 5) {
+    return { days, peakWindow: null };
+  }
+
+  const buckets = {
+    morning: { label: 'Morning (6 AM – 12 PM)', count: 0, advice: 'Consider scheduling High Focus or Big Project steps in the morning.' },
+    afternoon: { label: 'Afternoon (12 PM – 5 PM)', count: 0, advice: 'Your momentum peaks in the afternoon—save admin or lighter tasks for morning warm-up.' },
+    evening: { label: 'Evening (5 PM – 11 PM)', count: 0, advice: 'You get strong focus in the evening—keep mornings gentle and avoid self-criticism for slower starts.' },
+    late: { label: 'Late Night (11 PM – 6 AM)', count: 0, advice: 'You often get a late-night burst—consider setting a soft wind-down cue so sleep stays protected.' },
+  };
+
+  for (const e of history) {
+    if (e.hour >= 6 && e.hour < 12) buckets.morning.count += 1;
+    else if (e.hour >= 12 && e.hour < 17) buckets.afternoon.count += 1;
+    else if (e.hour >= 17 && e.hour < 23) buckets.evening.count += 1;
+    else buckets.late.count += 1;
+  }
+
+  const sorted = Object.values(buckets).sort((a, b) => b.count - a.count);
+  const best = sorted[0];
+  const sharePct = Math.round((best.count / history.length) * 100);
+
+  return {
+    days,
+    peakWindow: {
+      label: best.label,
+      sharePct,
+      advice: best.advice,
+    },
+  };
+}
+
 export function pickGentleNudgeCopy(
   kind: 'checkin' | 'idle',
   taskTitle: string | undefined,
@@ -244,6 +346,20 @@ export function pickGentleNudgeCopy(
   return { ...picked, offerPark: false };
 }
 
+function inferDueDateFromPhrase(lower: string, now = new Date()): string | undefined {
+  if (/\b(today|tonight)\b/.test(lower)) return formatDateISO(now);
+  if (/\btomorrow\b/.test(lower)) return addDaysISO(1, now);
+  const weekdays = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+  for (let i = 0; i < weekdays.length; i++) {
+    if (new RegExp(`\\b${weekdays[i]}\\b`).test(lower)) {
+      const todayDow = now.getDay();
+      const delta = (i - todayDow + 7) % 7 || 7;
+      return addDaysISO(delta, now);
+    }
+  }
+  return undefined;
+}
+
 /**
  * Local offline heuristic organizer for Brain Dump when AI API is unavailable or rate-limited.
  */
@@ -279,8 +395,11 @@ export function buildOfflineBrainDumpDrafts(
       openDaily -= 1;
     }
 
-    const dueMatch = phrase.match(/\b(today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|by \d{1,2}(?::\d{2})?\s?(?:am|pm)?)\b/i);
+    const dueMatch = phrase.match(
+      /\b(today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|by \d{1,2}(?::\d{2})?\s?(?:am|pm)?)\b/i
+    );
     const dueLabel = dueMatch ? dueMatch[0] : '';
+    const dueDate = inferDueDateFromPhrase(lower);
 
     const timeBlock: TimeBlock = /\b(morning|breakfast|\d{1,2}(?::\d{2})?\s?am)\b/.test(lower)
       ? 'morning'
@@ -290,7 +409,11 @@ export function buildOfflineBrainDumpDrafts(
       ? 'evening'
       : 'anytime';
 
-    const energyLevel = isDreaded ? 'high' : /(buy|water|text|call|wash|wipe|clear|fold|list)/.test(lower) ? 'low' : 'steady';
+    const energyLevel = isDreaded
+      ? 'high'
+      : /(buy|water|text|call|wash|wipe|clear|fold|list)/.test(lower)
+      ? 'low'
+      : 'steady';
 
     const microSteps = isDreaded
       ? [
@@ -313,14 +436,43 @@ export function buildOfflineBrainDumpDrafts(
       energyLevel,
       recurrence: 'none',
       dueLabel,
+      dueDate,
       timeBlock,
       microSteps,
     };
   });
 }
 
+/**
+ * Local offline fallback for Shrink Step / Stuck Rescue when AI is unavailable.
+ */
+export function buildOfflineShrinkSteps(
+  stepLabel: string,
+  reason: StuckReason = 'too_big'
+): { label: string; minutes: number }[] {
+  const short = stepLabel.length > 56 ? `${stepLabel.slice(0, 53)}...` : stepLabel;
+  if (reason === 'unclear') {
+    return [
+      { label: `Write 1 messy question or 3 rough bullets about "${short}"`, minutes: 2 },
+      { label: `Do just the first tiny piece you already know how to do`, minutes: 3 },
+    ];
+  }
+  if (reason === 'dreading') {
+    return [
+      { label: `Open what you need for "${short}" and look at it for 60 seconds`, minutes: 1 },
+      { label: `Give yourself permission to do a messy 2-minute draft`, minutes: 2 },
+    ];
+  }
+  return [
+    { label: `Open the tab, folder, or physical area for "${short}"`, minutes: 1 },
+    { label: `Spend 2 minutes on the smallest possible first piece`, minutes: 2 },
+    { label: `Check your progress and either stop or continue`, minutes: 2 },
+  ];
+}
+
 export function createSampleTasks(): Task[] {
   const nowIso = new Date().toISOString();
+  const today = getTodayDateString();
   return [
     {
       id: 'starter-project-1',
@@ -334,6 +486,7 @@ export function createSampleTasks(): Task[] {
       isStarterSample: true,
       energyLevel: 'high',
       recurrence: 'none',
+      dueDate: addDaysISO(3),
       timeBlock: 'afternoon',
       microSteps: [
         { id: 'sp-1', label: 'Open inbox and archive 5 obvious newsletters', done: false, minutes: 3 },
@@ -354,6 +507,7 @@ export function createSampleTasks(): Task[] {
       isStarterSample: true,
       energyLevel: 'low',
       recurrence: 'daily',
+      dueDate: today,
       timeBlock: 'morning',
       microSteps: [
         { id: 'sd1-1', label: 'Put mugs and dishes into the sink', done: false, minutes: 3 },
@@ -373,6 +527,7 @@ export function createSampleTasks(): Task[] {
       isStarterSample: true,
       energyLevel: 'steady',
       recurrence: 'weekdays',
+      dueDate: today,
       timeBlock: 'morning',
       microSteps: [
         { id: 'sd2-1', label: 'Open the file and write a messy 3-bullet outline', done: false, minutes: 5 },
@@ -421,6 +576,7 @@ export function createInitialState(includeSamples = false): AppState {
       breakMenu: [...DEFAULT_BREAK_MENU],
       todayLog: [],
       calibrationSamples: [],
+      completionHistory: [],
     },
     nudgeSettings: {
       enabled: true,
@@ -434,6 +590,7 @@ export function createInitialState(includeSamples = false): AppState {
       quietEndHour: 8,
       ambientSound: 'off',
       ambientVolume: 0.25,
+      autoSyncEnabled: false,
     },
     tasks: includeSamples ? createSampleTasks() : [],
   };
@@ -465,7 +622,6 @@ export function loadPersistedFocus(): FocusState {
     const parsed = JSON.parse(raw) as Partial<FocusState>;
     const merged: FocusState = { ...fallback, ...parsed };
 
-    // Recompute remaining seconds cleanly if timer was running before reload
     if (merged.isRunning && merged.endsAt) {
       const now = Date.now();
       const rem = Math.max(0, Math.ceil((merged.endsAt - now) / 1000));
@@ -553,6 +709,7 @@ export function rolloverStateForToday(state: AppState): AppState {
       status: 'active' as const,
       completedAt: undefined,
       lastTouchedAt: nowIso,
+      dueDate: t.recurrence === 'daily' || t.recurrence === 'weekdays' ? today : t.dueDate,
       microSteps: t.microSteps.map((s) => ({ ...s, done: false })),
     };
   });
@@ -596,6 +753,9 @@ export function normalizeAppState(rawInput: unknown): AppState {
     : [];
 
   const rawLog = Array.isArray(rawProfile.todayLog) ? rawProfile.todayLog : [];
+  const rawHistory = Array.isArray(rawProfile.completionHistory)
+    ? rawProfile.completionHistory
+    : [];
 
   const tasks: Task[] = rawTasks
     ? rawTasks.map((item: Record<string, unknown>) => ({
@@ -631,6 +791,10 @@ export function normalizeAppState(rawInput: unknown): AppState {
             ? item.recurrence
             : 'none',
         dueLabel: typeof item.dueLabel === 'string' ? item.dueLabel : undefined,
+        dueDate:
+          typeof item.dueDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item.dueDate)
+            ? item.dueDate
+            : undefined,
         timeBlock:
           item.timeBlock === 'morning' ||
           item.timeBlock === 'afternoon' ||
@@ -700,6 +864,15 @@ export function normalizeAppState(rawInput: unknown): AppState {
       actualMinutes: Number(c.actualMinutes) || 5,
       at: typeof c.at === 'string' ? c.at : new Date().toISOString(),
     })),
+    completionHistory: rawHistory
+      .map((h: Record<string, unknown>) => ({
+        id: String(h.id ?? makeId('hist')),
+        date: typeof h.date === 'string' ? h.date : getTodayDateString(),
+        hour: Math.max(0, Math.min(23, Number(h.hour) || 12)),
+        minutes: Math.max(1, Number(h.minutes) || 5),
+        kind: (h.kind === 'sprint' ? 'sprint' : 'step') as 'step' | 'sprint',
+      }))
+      .slice(-200),
   };
 
   const normalized: AppState = {

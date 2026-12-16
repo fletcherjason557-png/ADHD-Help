@@ -40,6 +40,7 @@ export interface Task {
   energyLevel?: EnergyLevel;
   recurrence?: RecurrenceRule;
   dueLabel?: string;
+  dueDate?: string; // ISO YYYY-MM-DD for structured sorting & calm urgency cues
   timeBlock?: TimeBlock;
   actualMinutesSpent?: number;
 }
@@ -60,6 +61,14 @@ export interface CalibrationSample {
   at: string;
 }
 
+export interface CompletionEvent {
+  id: string;
+  date: string; // YYYY-MM-DD
+  hour: number; // 0-23
+  minutes: number;
+  kind: 'step' | 'sprint';
+}
+
 export interface UserProfile {
   name: string;
   focusMinutesToday: number;
@@ -77,6 +86,7 @@ export interface UserProfile {
   breakMenu: string[];
   todayLog: TodayLogEntry[];
   calibrationSamples: CalibrationSample[];
+  completionHistory: CompletionEvent[];
 }
 
 export interface NudgeSettings {
@@ -91,6 +101,7 @@ export interface NudgeSettings {
   quietEndHour: number;
   ambientSound: AmbientSound;
   ambientVolume: number;
+  autoSyncEnabled: boolean;
 }
 
 export interface UndoAction {
@@ -102,6 +113,7 @@ export interface UndoAction {
   wasTaskCompleted?: boolean;
   wasProjectCompleted?: boolean;
   logEntryId?: string;
+  historyEventId?: string;
 }
 
 export interface ActiveNudge {
@@ -120,6 +132,7 @@ export interface ShrinkErrorState {
   taskId: string;
   stepId: string;
   message: string;
+  reason?: StuckReason;
 }
 
 export interface FocusState {
@@ -137,6 +150,8 @@ export interface FocusState {
   activeBreakActivity?: string;
   awaitingCheckIn?: boolean;
   lastCompletedMinutes?: number;
+  intention?: string;
+  afterReward?: string;
 }
 
 export interface BrainDumpDraftTask {
@@ -149,6 +164,7 @@ export interface BrainDumpDraftTask {
   energyLevel: EnergyLevel;
   recurrence: RecurrenceRule;
   dueLabel: string;
+  dueDate?: string;
   timeBlock: TimeBlock;
   microSteps: { id: string; label: string; minutes: number }[];
 }

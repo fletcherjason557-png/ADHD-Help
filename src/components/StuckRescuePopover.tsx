@@ -82,7 +82,7 @@ export function StuckRescuePopover({
       {open && (
         <div
           role="menu"
-          className="absolute right-0 top-full mt-1.5 z-30 w-64 bg-paper border border-stone-strong rounded-xl shadow-lg p-2 space-y-1 text-left"
+          className="absolute right-0 top-full mt-1.5 z-30 w-64 max-w-[calc(100vw-2rem)] bg-paper border border-stone-strong rounded-xl shadow-lg p-2 space-y-1 text-left"
         >
           <p className="px-2 pt-1 pb-1.5 text-[11px] font-semibold uppercase tracking-wide text-umber">
             Why does this feel hard right now?
