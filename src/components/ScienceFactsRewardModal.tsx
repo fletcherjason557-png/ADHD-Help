@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  Bookmark,
   CheckCircle2,
   FlaskConical,
   Loader2,
@@ -10,13 +11,15 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import type { ScienceRewardState, UndoAction } from '../types';
+import type { ScienceFact, ScienceRewardState, UndoAction } from '../types';
 import { isSpeechSynthesisSupported, speakText, stopSpeaking } from '../lib/siri';
 
 interface ScienceFactsRewardModalProps {
   reward: ScienceRewardState | null;
   loadingMore: boolean;
   refreshNotice: string | null;
+  savedSparkIds: Set<string>;
+  onToggleSaveSpark: (spark: ScienceFact) => void;
   onClose: () => void;
   onRefreshFacts: () => void;
   onUndo?: (action: UndoAction) => void;
@@ -26,6 +29,8 @@ export function ScienceFactsRewardModal({
   reward,
   loadingMore,
   refreshNotice,
+  savedSparkIds,
+  onToggleSaveSpark,
   onClose,
   onRefreshFacts,
   onUndo,
@@ -112,7 +117,7 @@ export function ScienceFactsRewardModal({
               <div className="flex flex-wrap items-center gap-2 mb-1">
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sage-soft text-[11px] font-semibold text-sage-dark">
                   <CheckCircle2 className="w-3 h-3" />
-                  {reward.completedWholeTask ? 'Task Complete' : 'Mini-Task Complete'}
+                  {reward.completedWholeTask ? 'Task Complete · 3 Sharp Sparks' : 'Mini-Task Complete · 3 Sharp Sparks'}
                 </span>
                 {reward.stepLabel && (
                   <span className="text-xs text-umber truncate max-w-[260px]">
@@ -124,7 +129,7 @@ export function ScienceFactsRewardModal({
                 id="science-reward-title"
                 className="font-display text-xl sm:text-2xl font-semibold text-ink leading-tight"
               >
-                Your Reward: 3 History of Science Facts
+                Your Reward: 3 Sharp Sparks
               </h2>
             </div>
           </div>
@@ -152,7 +157,7 @@ export function ScienceFactsRewardModal({
             <button
               type="button"
               onClick={handleClose}
-              aria-label="Close science facts reward"
+              aria-label="Close reward sparks"
               className="p-2 rounded-lg text-umber hover:text-ink hover:bg-linen transition-colors"
             >
               <X className="w-5 h-5" />
@@ -160,57 +165,87 @@ export function ScienceFactsRewardModal({
           </div>
         </div>
 
-        {/* 3 Science Fact Cards */}
+        {/* 3 Sharp Spark Cards */}
         <div className="p-6 overflow-y-auto space-y-3.5 flex-1">
-          {reward.facts.map((item, index) => (
-            <article
-              key={item.id}
-              className="p-4 rounded-xl bg-cream border border-stone-border flex items-start gap-3.5"
-            >
-              <span className="w-7 h-7 rounded-lg bg-paper border border-stone-strong font-mono text-xs font-semibold text-sage-dark flex items-center justify-center shrink-0 mt-0.5 tabular-nums">
-                {index + 1}
-              </span>
+          {reward.facts.map((item, index) => {
+            const cat = item.category ?? 'Science';
+            const isSaved = savedSparkIds.has(item.id);
+            const catBadgeClass =
+              cat === 'History'
+                ? 'bg-ochre-soft text-ochre border border-ochre/25'
+                : cat === 'Philosophy'
+                ? 'bg-clay-soft text-clay-dark border border-clay/25'
+                : 'bg-sage-soft text-sage-dark border border-sage/25';
+            return (
+              <article
+                key={item.id}
+                className="p-4 rounded-xl bg-cream border border-stone-border flex items-start gap-3.5"
+              >
+                <span className="w-7 h-7 rounded-lg bg-paper border border-stone-strong font-mono text-xs font-semibold text-sage-dark flex items-center justify-center shrink-0 mt-0.5 tabular-nums">
+                  {index + 1}
+                </span>
 
-              <div className="flex-1 min-w-0 space-y-1.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="px-2 py-0.5 rounded bg-paper border border-stone-border font-mono text-[11px] font-medium text-ink tabular-nums">
-                    {item.year}
-                  </span>
-                  <span className="px-2 py-0.5 rounded bg-ochre-soft text-[11px] font-medium text-ochre">
-                    {item.field}
-                  </span>
-                  {item.source === 'ai' && (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sage-soft text-[11px] font-medium text-sage-dark">
-                      <Sparkles className="w-3 h-3" />
-                      AI Fresh
+                <div className="flex-1 min-w-0 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${catBadgeClass}`}>
+                      {cat}
                     </span>
-                  )}
+                    <span className="px-2 py-0.5 rounded bg-paper border border-stone-border font-mono text-[11px] font-medium text-ink tabular-nums">
+                      {item.year}
+                    </span>
+                    <span className="text-[11px] font-medium text-umber">
+                      {item.field}
+                    </span>
+                    {item.source === 'ai' && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sage-soft text-[11px] font-medium text-sage-dark">
+                        <Sparkles className="w-3 h-3" />
+                        AI Fresh
+                      </span>
+                    )}
+                  </div>
+
+                  <h3 className="font-display text-base font-semibold text-ink leading-snug">
+                    {item.title}
+                  </h3>
+                  <p className="text-sm text-umber leading-relaxed">{item.fact}</p>
                 </div>
 
-                <h3 className="font-display text-base font-semibold text-ink leading-snug">
-                  {item.title}
-                </h3>
-                <p className="text-sm text-umber leading-relaxed">{item.fact}</p>
-              </div>
+                <div className="flex flex-col items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onToggleSaveSpark(item)}
+                    aria-pressed={isSaved}
+                    aria-label={isSaved ? 'Remove from Saved Sparks' : `Save spark ${index + 1}`}
+                    title={isSaved ? 'Saved — click to remove' : 'Save to favourites'}
+                    className={`min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg border transition-colors ${
+                      isSaved
+                        ? 'text-ochre bg-ochre-soft border-ochre/35'
+                        : 'text-umber border-transparent hover:text-ink hover:bg-linen'
+                    }`}
+                  >
+                    <Bookmark className={`w-4 h-4 ${isSaved ? 'fill-current' : ''}`} />
+                  </button>
 
-              {speechAvailable && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleReadOne(item.id, `${item.year}, ${item.field}. ${item.title}. ${item.fact}`)
-                  }
-                  aria-label={speakingId === item.id ? 'Stop reading fact' : `Read fact ${index + 1} aloud`}
-                  className="p-1.5 rounded-lg text-umber hover:text-ink hover:bg-linen transition-colors shrink-0"
-                >
-                  {speakingId === item.id ? (
-                    <Square className="w-3.5 h-3.5 fill-current text-clay" />
-                  ) : (
-                    <Volume2 className="w-4 h-4" />
+                  {speechAvailable && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleReadOne(item.id, `${cat}. ${item.year}, ${item.field}. ${item.title}. ${item.fact}`)
+                      }
+                      aria-label={speakingId === item.id ? 'Stop reading spark' : `Read spark ${index + 1} aloud`}
+                      className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-umber hover:text-ink hover:bg-linen transition-colors"
+                    >
+                      {speakingId === item.id ? (
+                        <Square className="w-3.5 h-3.5 fill-current text-clay" />
+                      ) : (
+                        <Volume2 className="w-4 h-4" />
+                      )}
+                    </button>
                   )}
-                </button>
-              )}
-            </article>
-          ))}
+                </div>
+              </article>
+            );
+          })}
 
           {refreshNotice && (
             <p className="text-xs text-umber italic pt-1" role="status">
@@ -251,7 +286,7 @@ export function ScienceFactsRewardModal({
               ) : (
                 <RefreshCw className="w-3.5 h-3.5 text-sage" />
               )}
-              <span>3 More Facts</span>
+              <span>3 More Sparks</span>
             </button>
           </div>
 

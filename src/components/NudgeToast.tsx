@@ -6,10 +6,12 @@ import {
   Clock,
   ListChecks,
   RotateCcw,
+  RotateCw,
   Scissors,
   SlidersHorizontal,
   Timer,
   X,
+  Zap,
 } from 'lucide-react';
 import type { ActiveNudge, UndoAction } from '../types';
 
@@ -17,7 +19,7 @@ interface NudgeToastProps {
   nudge: ActiveNudge | null;
   onDismiss: () => void;
   onSnooze: () => void;
-  onFocusNow: (taskId?: string, stepId?: string) => void;
+  onFocusNow: (taskId?: string, stepId?: string, presetMinutes?: number) => void;
   onShrinkStep?: (taskId: string, stepId: string) => void;
   onMoveToLater?: (taskId: string) => void;
   onUndo?: (action: UndoAction) => void;
@@ -49,6 +51,8 @@ export function NudgeToast({
 
   const isPassive = nudge.kind === 'done' || nudge.kind === 'info';
   const isListReminder = nudge.kind === 'list-reminder';
+  const isStayOnTask = nudge.kind === 'stay-on-task';
+  const isRestart = nudge.kind === 'restart';
 
   return (
     <div
@@ -56,13 +60,23 @@ export function NudgeToast({
       aria-live="polite"
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
-      className="fixed bottom-20 lg:bottom-5 right-4 sm:right-5 z-40 w-[370px] max-w-[calc(100vw-2rem)] bg-paper border border-stone-strong rounded-xl shadow-lg p-4 transition-all duration-200"
+      className={`fixed bottom-[calc(5.25rem+env(safe-area-inset-bottom))] lg:bottom-5 right-4 sm:right-5 z-40 w-[370px] max-w-[calc(100vw-2rem)] bg-paper rounded-xl shadow-lg p-4 transition-all duration-200 border ${
+        isRestart
+          ? 'border-clay'
+          : isStayOnTask
+          ? 'border-sage'
+          : 'border-stone-strong'
+      }`}
     >
       <div className="flex items-start gap-3">
         <div
           className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
             isPassive
               ? 'bg-sage-soft text-sage'
+              : isRestart
+              ? 'bg-clay text-white'
+              : isStayOnTask
+              ? 'bg-sage text-white'
               : isListReminder
               ? 'bg-ochre-soft text-ochre'
               : 'bg-linen text-sage-dark'
@@ -70,6 +84,10 @@ export function NudgeToast({
         >
           {isPassive ? (
             <CheckCircle2 className="w-4.5 h-4.5" />
+          ) : isRestart ? (
+            <RotateCw className="w-4.5 h-4.5" />
+          ) : isStayOnTask ? (
+            <Zap className="w-4.5 h-4.5" />
           ) : isListReminder ? (
             <ListChecks className="w-4.5 h-4.5" />
           ) : (
@@ -110,22 +128,71 @@ export function NudgeToast({
             </div>
           )}
 
-          {/* Actionable Check-in / Idle / List Reminder Controls */}
+          {/* Actionable Check-in / Idle / List Reminder / Stay-on-task / Restart Controls */}
           {!isPassive && (
             <div className="flex flex-wrap items-center gap-2 mt-3">
-              <button
-                type="button"
-                onClick={() => {
-                  onFocusNow(nudge.taskId, nudge.stepId);
-                  onDismiss();
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-sage text-white hover:bg-sage-dark transition-colors whitespace-nowrap"
-              >
-                <Timer className="w-3.5 h-3.5" />
-                <span>Focus 5 min</span>
-              </button>
+              {isStayOnTask ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={onDismiss}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-sage text-white hover:bg-sage-dark transition-colors whitespace-nowrap"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Still on it</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onFocusNow(nudge.taskId, nudge.stepId, 5);
+                      onDismiss();
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-stone-strong text-ink hover:bg-linen transition-colors whitespace-nowrap"
+                  >
+                    <Timer className="w-3.5 h-3.5" />
+                    <span>Restart 5m</span>
+                  </button>
+                </>
+              ) : isRestart ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onFocusNow(nudge.taskId, nudge.stepId, 2);
+                      onDismiss();
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-clay text-white hover:bg-clay-dark transition-colors whitespace-nowrap"
+                  >
+                    <RotateCw className="w-3.5 h-3.5" />
+                    <span>Restart 2m Now</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onFocusNow(nudge.taskId, nudge.stepId, 5);
+                      onDismiss();
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-stone-strong text-ink hover:bg-linen transition-colors whitespace-nowrap"
+                  >
+                    <Timer className="w-3.5 h-3.5" />
+                    <span>Focus 5m</span>
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onFocusNow(nudge.taskId, nudge.stepId, 5);
+                    onDismiss();
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-sage text-white hover:bg-sage-dark transition-colors whitespace-nowrap"
+                >
+                  <Timer className="w-3.5 h-3.5" />
+                  <span>Focus 5 min</span>
+                </button>
+              )}
 
-              {nudge.taskId && nudge.stepId && onShrinkStep && (
+              {!isStayOnTask && !isRestart && nudge.taskId && nudge.stepId && onShrinkStep && (
                 <button
                   type="button"
                   onClick={() => {
@@ -159,10 +226,10 @@ export function NudgeToast({
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-umber hover:text-ink transition-colors whitespace-nowrap"
               >
                 <Clock className="w-3.5 h-3.5" />
-                <span>Snooze 15m</span>
+                <span>{isStayOnTask || isRestart ? 'Snooze' : 'Snooze 15m'}</span>
               </button>
 
-              {isListReminder && onOpenSettings && (
+              {(isListReminder || isStayOnTask || isRestart) && onOpenSettings && (
                 <button
                   type="button"
                   onClick={() => {

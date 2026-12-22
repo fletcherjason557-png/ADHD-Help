@@ -1,15 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Compass, Sparkles } from 'lucide-react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Compass, Palette, Sparkles } from 'lucide-react';
 import type {
   ActiveNudge,
   AmbientSound,
   AppState,
   BrainDumpDraftTask,
+  ColorTheme,
   EnergyLevel,
   FocusState,
   NudgeSettings,
   RecurrenceRule,
   RoutineTemplate,
+  ScienceFact,
   ScienceRewardState,
   ShrinkErrorState,
   SiriInboxItem,
@@ -33,19 +35,23 @@ import {
   normalizeAppState,
   pickGentleNudgeCopy,
   pickListProgressReminderCopy,
+  pickRestartTaskCopy,
+  pickStayOnTaskPingCopy,
   rolloverStateForToday,
   saveLastListReminderAt,
   savePersistedFocus,
   savePersistedState,
 } from './lib/store';
 import {
+  acquireWakeLock,
+  installIosAudioUnlock,
   playSoftChime,
+  releaseWakeLock,
   sendBrowserNotification,
   setAmbientVolume,
   startAmbientSound,
   stopAmbientSound,
 } from './lib/audio';
-import { drawThreeScienceFacts, fetchAiScienceFacts } from './lib/scienceFacts';
 import {
   ackSiriInbox,
   fetchSiriInbox,
@@ -54,14 +60,29 @@ import {
 } from './lib/siri';
 import { Sidebar } from './components/Sidebar';
 import { TodayView } from './components/TodayView';
-import { ProjectsView } from './components/ProjectsView';
-import { TaskLogView } from './components/TaskLogView';
-import { FocusSanctuaryView } from './components/FocusSanctuaryView';
-import { SettingsAndInsightsView } from './components/SettingsAndInsightsView';
-import { BrainDumpModal } from './components/BrainDumpModal';
-import { EveningWindDownModal } from './components/EveningWindDownModal';
 import { NudgeToast } from './components/NudgeToast';
-import { ScienceFactsRewardModal } from './components/ScienceFactsRewardModal';
+
+const ProjectsView = lazy(() =>
+  import('./components/ProjectsView').then((m) => ({ default: m.ProjectsView }))
+);
+const TaskLogView = lazy(() =>
+  import('./components/TaskLogView').then((m) => ({ default: m.TaskLogView }))
+);
+const FocusSanctuaryView = lazy(() =>
+  import('./components/FocusSanctuaryView').then((m) => ({ default: m.FocusSanctuaryView }))
+);
+const SettingsAndInsightsView = lazy(() =>
+  import('./components/SettingsAndInsightsView').then((m) => ({ default: m.SettingsAndInsightsView }))
+);
+const BrainDumpModal = lazy(() =>
+  import('./components/BrainDumpModal').then((m) => ({ default: m.BrainDumpModal }))
+);
+const EveningWindDownModal = lazy(() =>
+  import('./components/EveningWindDownModal').then((m) => ({ default: m.EveningWindDownModal }))
+);
+const ScienceFactsRewardModal = lazy(() =>
+  import('./components/ScienceFactsRewardModal').then((m) => ({ default: m.ScienceFactsRewardModal }))
+);
 
 const VIEW_LABELS: Record<ViewTab, string> = {
   today: 'Today',
@@ -100,6 +121,7 @@ export default function App() {
   const [loadingMoreFacts, setLoadingMoreFacts] = useState(false);
   const [factRefreshNotice, setFactRefreshNotice] = useState<string | null>(null);
   const [lastListReminderAt, setLastListReminderAt] = useState<number>(() => loadLastListReminderAt());
+  const [siriSectionOpenSignal, setSiriSectionOpenSignal] = useState(0);
   const [shrinkingStepId, setShrinkingStepId] = useState<string | null>(null);
   const [shrinkError, setShrinkError] = useState<ShrinkErrorState | null>(null);
 
@@ -115,6 +137,11 @@ export default function App() {
   const snoozeCountsRef = useRef<Record<string, number>>({});
   const siriSyncBusyRef = useRef(false);
   const siriDeepLinkHandledRef = useRef(false);
+  const lastStayOnTaskPingRef = useRef<number>(Date.now());
+  const stayOnTaskRotationRef = useRef<number>(0);
+  const lastRestartPingRef = useRef<number>(Date.now());
+  const restartRotationRef = useRef<number>(0);
+  const focusPausedAtRef = useRef<number | null>(null);
 
   // Persist app state & active focus timer cleanly to localStorage
   useEffect(() => {
@@ -124,6 +151,61 @@ export default function App() {
   useEffect(() => {
     savePersistedFocus(focus);
   }, [focus]);
+
+  // Sync visual colour theme attribute + mobile browser theme-color meta tag
+  useEffect(() => {
+    const theme = state.nudgeSettings.colorTheme;
+    document.documentElement.dataset.theme = theme;
+    const metaHex: Record<ColorTheme, string> = {
+      cobalt: '#2563EB',
+      midnight: '#0A0F1F',
+      emerald: '#059669',
+    };
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', metaHex[theme]);
+    }
+  }, [state.nudgeSettings.colorTheme]);
+
+  // Unlock Web Audio on first user touch/click for iOS Safari
+  useEffect(() => {
+    return installIosAudioUnlock();
+  }, []);
+
+  // Track when Focus Timer is paused mid-session for Task Restart nudges
+  useEffect(() => {
+    if (
+      !focus.isRunning &&
+      focus.mode === 'focus' &&
+      focus.remainingSeconds > 0 &&
+      focus.remainingSeconds < focus.durationSeconds
+    ) {
+      if (focusPausedAtRef.current === null) {
+        focusPausedAtRef.current = Date.now();
+      }
+    } else {
+      focusPausedAtRef.current = null;
+    }
+  }, [focus.durationSeconds, focus.isRunning, focus.mode, focus.remainingSeconds]);
+
+  // Screen Wake Lock while Focus Timer is actively running (gracefully ignored if unsupported)
+  useEffect(() => {
+    if (!focus.isRunning) {
+      void releaseWakeLock();
+      return;
+    }
+    void acquireWakeLock();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void acquireWakeLock();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      void releaseWakeLock();
+    };
+  }, [focus.isRunning]);
 
   // Automatic midnight rollover if tab stays open overnight
   useEffect(() => {
@@ -401,6 +483,229 @@ export default function App() {
     windDownOpen,
   ]);
 
+  // Frequent Stay-On-Task Ping Trigger & Scheduler
+  const triggerStayOnTaskPing = useCallback(
+    (ignoreQuietHours = false) => {
+      const current = stateRef.current;
+      const settings = current.nudgeSettings;
+      if (
+        !ignoreQuietHours &&
+        isWithinQuietHours(settings.quietHoursEnabled, settings.quietStartHour, settings.quietEndHour)
+      ) {
+        return;
+      }
+
+      const active = current.tasks.filter((t) => t.status === 'active');
+      const focusTask =
+        (focus.activeTaskId ? active.find((t) => t.id === focus.activeTaskId) : undefined) ??
+        dailyTasks[0] ??
+        activeProjects[0] ??
+        active[0];
+      const nextStep =
+        focusTask?.microSteps.find((s) => s.id === focus.activeStepId && !s.done) ??
+        focusTask?.microSteps.find((s) => !s.done);
+      const elapsedMins =
+        focus.isRunning && focus.mode === 'focus' && focus.sessionStartedAt
+          ? Math.max(
+              0,
+              Math.floor(
+                (focus.accumulatedFocusSeconds + (Date.now() - focus.sessionStartedAt) / 1000) / 60
+              )
+            )
+          : 0;
+
+      const copy = pickStayOnTaskPingCopy({
+        taskTitle: focusTask?.title,
+        stepLabel: nextStep?.label,
+        minutesElapsed: elapsedMins,
+        rotationIndex: stayOnTaskRotationRef.current++,
+      });
+
+      lastStayOnTaskPingRef.current = Date.now();
+      playSoftChime(settings.chimeStyle, 'ping');
+      if (settings.browserNotificationsEnabled) {
+        sendBrowserNotification(copy.title, copy.message);
+      }
+      if (settings.speakReminders) {
+        speakText(copy.spokenResponse);
+      }
+
+      setActiveNudge({
+        id: makeId('stay'),
+        kind: 'stay-on-task',
+        title: copy.title,
+        message: copy.message,
+        taskId: focusTask?.id,
+        stepId: nextStep?.id,
+        createdAt: Date.now(),
+      });
+    },
+    [activeProjects, dailyTasks, focus.accumulatedFocusSeconds, focus.activeStepId, focus.activeTaskId, focus.isRunning, focus.mode, focus.sessionStartedAt]
+  );
+
+  // Task Restart Reminder Trigger & Scheduler
+  const triggerRestartNudge = useCallback(
+    (ignoreQuietHours = false, forcePausedTask = false) => {
+      const current = stateRef.current;
+      const settings = current.nudgeSettings;
+      if (
+        !ignoreQuietHours &&
+        isWithinQuietHours(settings.quietHoursEnabled, settings.quietStartHour, settings.quietEndHour)
+      ) {
+        return;
+      }
+
+      const active = current.tasks.filter((t) => t.status === 'active');
+      const isPaused = forcePausedTask || focusPausedAtRef.current !== null;
+      const partialTask = active.find(
+        (t) => t.microSteps.some((s) => s.done) && t.microSteps.some((s) => !s.done)
+      );
+      const targetTask =
+        (isPaused && focus.activeTaskId
+          ? active.find((t) => t.id === focus.activeTaskId)
+          : undefined) ??
+        partialTask ??
+        dailyTasks[0] ??
+        activeProjects[0] ??
+        active[0];
+
+      if (!targetTask) return;
+      const completedSteps = targetTask.microSteps.filter((s) => s.done).length;
+      const totalSteps = targetTask.microSteps.length;
+      const nextStep =
+        targetTask.microSteps.find((s) => s.id === focus.activeStepId && !s.done) ??
+        targetTask.microSteps.find((s) => !s.done);
+
+      const copy = pickRestartTaskCopy({
+        taskTitle: targetTask.title,
+        stepLabel: nextStep?.label,
+        completedSteps,
+        totalSteps,
+        isPausedTimer: isPaused && !forcePausedTask ? true : focusPausedAtRef.current !== null,
+        rotationIndex: restartRotationRef.current++,
+      });
+
+      lastRestartPingRef.current = Date.now();
+      playSoftChime(settings.chimeStyle, 'nudge');
+      if (settings.browserNotificationsEnabled) {
+        sendBrowserNotification(copy.title, copy.message);
+      }
+      if (settings.speakReminders) {
+        speakText(copy.spokenResponse);
+      }
+
+      setActiveNudge({
+        id: makeId('restart'),
+        kind: 'restart',
+        title: copy.title,
+        message: copy.message,
+        taskId: targetTask.id,
+        stepId: nextStep?.id,
+        createdAt: Date.now(),
+      });
+    },
+    [activeProjects, dailyTasks, focus.activeStepId, focus.activeTaskId]
+  );
+
+  // Stay-on-task scheduler (ticks every 10s so 1-minute pulses feel responsive)
+  useEffect(() => {
+    if (!state.nudgeSettings.stayOnTaskEnabled) return;
+    lastStayOnTaskPingRef.current = Date.now();
+
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      if (
+        focus.quietSprint ||
+        brainDumpOpen ||
+        windDownOpen ||
+        Boolean(scienceReward) ||
+        now < snoozeUntilRef.current
+      ) {
+        return;
+      }
+      const settings = stateRef.current.nudgeSettings;
+      if (
+        isWithinQuietHours(settings.quietHoursEnabled, settings.quietStartHour, settings.quietEndHour)
+      ) {
+        return;
+      }
+
+      const activeCount = stateRef.current.tasks.filter((t) => t.status === 'active').length;
+      const shouldPing = (focus.isRunning && focus.mode === 'focus') || activeCount > 0;
+      if (!shouldPing) return;
+
+      const intervalMs = Math.max(1, settings.stayOnTaskIntervalMinutes) * 60_000;
+      if (now - lastStayOnTaskPingRef.current >= intervalMs) {
+        triggerStayOnTaskPing(false);
+      }
+    }, 10_000);
+
+    return () => window.clearInterval(timer);
+  }, [
+    brainDumpOpen,
+    focus.isRunning,
+    focus.mode,
+    focus.quietSprint,
+    scienceReward,
+    state.nudgeSettings.stayOnTaskEnabled,
+    state.nudgeSettings.stayOnTaskIntervalMinutes,
+    triggerStayOnTaskPing,
+    windDownOpen,
+  ]);
+
+  // Task restart scheduler (fires when focus timer is paused or a partially-done task sits untouched)
+  useEffect(() => {
+    if (!state.nudgeSettings.restartReminderEnabled) return;
+
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      if (
+        focus.isRunning ||
+        brainDumpOpen ||
+        windDownOpen ||
+        Boolean(scienceReward) ||
+        now < snoozeUntilRef.current
+      ) {
+        return;
+      }
+      const settings = stateRef.current.nudgeSettings;
+      if (
+        isWithinQuietHours(settings.quietHoursEnabled, settings.quietStartHour, settings.quietEndHour)
+      ) {
+        return;
+      }
+
+      const delayMs = Math.max(2, settings.restartReminderMinutes) * 60_000;
+      if (now - lastRestartPingRef.current < delayMs) return;
+
+      const pausedLongEnough =
+        focusPausedAtRef.current !== null && now - focusPausedAtRef.current >= delayMs;
+
+      const hasIdlePartialTask = stateRef.current.tasks.some((t) => {
+        if (t.status !== 'active') return false;
+        const hasDone = t.microSteps.some((s) => s.done);
+        const hasTodo = t.microSteps.some((s) => !s.done);
+        if (!hasDone || !hasTodo) return false;
+        const touched = new Date(t.lastTouchedAt).getTime();
+        return Number.isFinite(touched) && now - touched >= delayMs;
+      });
+
+      if (pausedLongEnough || hasIdlePartialTask) {
+        triggerRestartNudge(false, pausedLongEnough);
+      }
+    }, 15_000);
+
+    return () => window.clearInterval(timer);
+  }, [
+    brainDumpOpen,
+    focus.isRunning,
+    scienceReward,
+    state.nudgeSettings.restartReminderEnabled,
+    state.nudgeSettings.restartReminderMinutes,
+    triggerRestartNudge,
+    windDownOpen,
+  ]);
+
   // Siri URL Deep-Link Handler (/?action=brain-dump&text=... or &voice=1&driving=1)
   useEffect(() => {
     if (siriDeepLinkHandledRef.current || typeof window === 'undefined') return;
@@ -460,6 +765,7 @@ export default function App() {
           energyLevel: t.energyLevel,
           recurrence: t.recurrence,
           dueLabel: t.dueLabel,
+          dueAt: t.dueAt,
           timeBlock: t.timeBlock,
           microSteps: t.microSteps.map((s) => ({
             id: makeId('dstep'),
@@ -510,6 +816,7 @@ export default function App() {
             energyLevel: d.energyLevel || 'steady',
             recurrence: d.recurrence || 'none',
             dueLabel: d.dueLabel.trim() || undefined,
+            dueAt: d.dueAt,
             timeBlock: d.timeBlock || 'anytime',
             createdAt: nowIso,
             lastTouchedAt: nowIso,
@@ -624,6 +931,7 @@ export default function App() {
             isRunning: false,
             awaitingCheckIn: prev.mode === 'focus',
             lastCompletedMinutes: Math.max(1, Math.round(prev.durationSeconds / 60)),
+            quietSprint: false,
           };
         }
 
@@ -860,13 +1168,16 @@ export default function App() {
       if (stepNowDone && rewardEnabled) {
         playSoftChime(current.nudgeSettings.chimeStyle, completedTask ? 'task' : 'step');
         setFactRefreshNotice(null);
-        setScienceReward({
-          id: makeId('sci'),
-          stepLabel: toggledStepLabel,
-          taskTitle: toggledTaskTitle,
-          completedWholeTask: Boolean(completedTask),
-          facts: drawThreeScienceFacts(),
-          undoAction: undoStepAction,
+        const topicMode = current.nudgeSettings.rewardTopicMode;
+        void import('./lib/scienceFacts').then(({ drawThreeRewardSparks }) => {
+          setScienceReward({
+            id: makeId('sci'),
+            stepLabel: toggledStepLabel,
+            taskTitle: toggledTaskTitle,
+            completedWholeTask: Boolean(completedTask),
+            facts: drawThreeRewardSparks(topicMode),
+            undoAction: undoStepAction,
+          });
         });
       } else if (completedTask) {
         playSoftChime(current.nudgeSettings.chimeStyle, 'task');
@@ -890,18 +1201,20 @@ export default function App() {
     setLoadingMoreFacts(true);
     setFactRefreshNotice(null);
     const currentReward = scienceReward;
+    const mode = stateRef.current.nudgeSettings.rewardTopicMode;
     const excludeTitles = currentReward ? currentReward.facts.map((f) => f.title) : [];
     const excludeIds = currentReward ? currentReward.facts.map((f) => f.id) : [];
 
     try {
-      const aiFacts = await fetchAiScienceFacts(excludeTitles, currentReward?.stepLabel);
+      const { drawThreeRewardSparks, fetchAiScienceFacts } = await import('./lib/scienceFacts');
+      const aiFacts = await fetchAiScienceFacts(excludeTitles, currentReward?.stepLabel, mode);
       if (aiFacts && aiFacts.length === 3) {
         setScienceReward((prev) => (prev ? { ...prev, id: makeId('sci'), facts: aiFacts } : prev));
-        setFactRefreshNotice('Generated 3 fresh History of Science facts with AI.');
+        setFactRefreshNotice('Generated 3 fresh sparks with AI.');
       } else {
-        const nextFacts = drawThreeScienceFacts(excludeIds);
+        const nextFacts = drawThreeRewardSparks(mode, excludeIds);
         setScienceReward((prev) => (prev ? { ...prev, id: makeId('sci'), facts: nextFacts } : prev));
-        setFactRefreshNotice('Showing 3 more facts from your curated offline science deck.');
+        setFactRefreshNotice('Showing 3 more sparks from your curated History, Philosophy & Science deck.');
       }
     } finally {
       setLoadingMoreFacts(false);
@@ -910,13 +1223,47 @@ export default function App() {
 
   const handlePreviewScienceFacts = useCallback(() => {
     setFactRefreshNotice(null);
-    setScienceReward({
-      id: makeId('sci'),
-      stepLabel: 'Preview reward',
-      taskTitle: 'History of Science',
-      completedWholeTask: false,
-      facts: drawThreeScienceFacts(),
+    const topicMode = stateRef.current.nudgeSettings.rewardTopicMode;
+    void import('./lib/scienceFacts').then(({ drawThreeRewardSparks }) => {
+      setScienceReward({
+        id: makeId('sci'),
+        stepLabel: 'Preview reward',
+        taskTitle: 'History · Philosophy · Science',
+        completedWholeTask: false,
+        facts: drawThreeRewardSparks(topicMode),
+      });
     });
+  }, []);
+
+  const savedSparkIds = useMemo(
+    () => new Set(state.profile.savedSparks.map((s) => s.id)),
+    [state.profile.savedSparks]
+  );
+
+  const handleToggleSaveSpark = useCallback((spark: ScienceFact) => {
+    setState((prev) => {
+      const exists = prev.profile.savedSparks.some((s) => s.id === spark.id);
+      const nextSaved = exists
+        ? prev.profile.savedSparks.filter((s) => s.id !== spark.id)
+        : [spark, ...prev.profile.savedSparks].slice(0, 200);
+      return {
+        ...prev,
+        profile: {
+          ...prev.profile,
+          savedSparks: nextSaved,
+        },
+      };
+    });
+  }, []);
+
+  const handleRemoveSavedSpark = useCallback((sparkId: string) => {
+    setState((prev) => ({
+      ...prev,
+      profile: {
+        ...prev.profile,
+        savedSparks: prev.profile.savedSparks.filter((s) => s.id !== sparkId),
+      },
+    }));
   }, []);
 
   const handleShrinkStep = useCallback(
@@ -1160,7 +1507,7 @@ export default function App() {
   const handleUpdateTask = useCallback(
     (
       taskId: string,
-      patch: Partial<Pick<Task, 'title' | 'notes' | 'dueLabel' | 'recurrence' | 'energyLevel' | 'timeBlock'>>
+      patch: Partial<Pick<Task, 'title' | 'notes' | 'dueLabel' | 'dueAt' | 'recurrence' | 'energyLevel' | 'timeBlock'>>
     ) => {
       touchActivity();
       setState((prev) => ({
@@ -1393,6 +1740,7 @@ export default function App() {
           energyLevel: d.energyLevel || 'steady',
           recurrence: d.recurrence || 'none',
           dueLabel: d.dueLabel.trim() || undefined,
+          dueAt: d.dueAt,
           timeBlock: d.timeBlock || 'anytime',
           createdAt: nowIso,
           lastTouchedAt: nowIso,
@@ -1418,7 +1766,7 @@ export default function App() {
       notes: string,
       requestedCategory: TaskCategory,
       stepLabels: string[],
-      meta?: { dueLabel?: string; recurrence?: RecurrenceRule; energyLevel?: EnergyLevel; timeBlock?: TimeBlock }
+      meta?: { dueLabel?: string; dueAt?: string; recurrence?: RecurrenceRule; energyLevel?: EnergyLevel; timeBlock?: TimeBlock }
     ) => {
       touchActivity();
       const nowIso = new Date().toISOString();
@@ -1448,6 +1796,7 @@ export default function App() {
           energyLevel: meta?.energyLevel ?? 'steady',
           recurrence: meta?.recurrence ?? 'none',
           dueLabel: meta?.dueLabel,
+          dueAt: meta?.dueAt,
           timeBlock: meta?.timeBlock ?? 'anytime',
           createdAt: nowIso,
           lastTouchedAt: nowIso,
@@ -1708,8 +2057,15 @@ export default function App() {
 
   const hideChromeForZen = activeTab === 'focus' && focus.isZenMode;
 
+  const cycleColorTheme = () => {
+    const order: ColorTheme[] = ['cobalt', 'midnight', 'emerald'];
+    const idx = order.indexOf(state.nudgeSettings.colorTheme);
+    const next = order[(idx + 1) % order.length];
+    handleUpdateNudgeSettings({ colorTheme: next });
+  };
+
   return (
-    <div className="min-h-screen flex bg-cream text-ink">
+    <div className="min-h-dvh flex bg-cream text-ink">
       {/* Workspace Sidebar (desktop) + Bottom Nav (mobile, no duplicate drawer) */}
       {!hideChromeForZen && (
         <Sidebar
@@ -1728,7 +2084,7 @@ export default function App() {
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Clean Single-Row Top Bar */}
         {!hideChromeForZen && (
-          <header className="sticky top-0 z-30 h-16 px-5 sm:px-8 bg-cream/95 backdrop-blur-xs border-b border-stone-border flex items-center justify-between gap-6">
+          <header className="sticky top-0 z-30 h-16 px-5 sm:px-8 bg-cream/95 backdrop-blur-xs border-b border-stone-border flex items-center justify-between gap-4">
             <div className="flex items-center gap-2 text-sm min-w-0">
               <Compass className="lg:hidden w-4.5 h-4.5 text-sage shrink-0" />
               <span className="text-umber whitespace-nowrap">Hearth</span>
@@ -1736,22 +2092,35 @@ export default function App() {
               <span className="font-semibold text-ink truncate">{VIEW_LABELS[activeTab]}</span>
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                setBrainDumpAutoVoice(false);
-                setBrainDumpOpen(true);
-              }}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold bg-sage text-white hover:bg-sage-dark transition-colors duration-150 whitespace-nowrap shrink-0"
-            >
-              <Sparkles className="w-4 h-4" />
-              <span>Brain Dump</span>
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={cycleColorTheme}
+                title={`Theme: ${state.nudgeSettings.colorTheme} (click to switch)`}
+                aria-label="Switch colour theme"
+                className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium border border-stone-strong bg-paper text-ink hover:bg-linen transition-colors whitespace-nowrap"
+              >
+                <Palette className="w-4 h-4 text-sage" />
+                <span className="hidden sm:inline capitalize">{state.nudgeSettings.colorTheme}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setBrainDumpAutoVoice(false);
+                  setBrainDumpOpen(true);
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold bg-sage text-white hover:bg-sage-dark transition-colors duration-150 whitespace-nowrap shrink-0"
+              >
+                <Sparkles className="w-4 h-4" />
+                <span>Brain Dump</span>
+              </button>
+            </div>
           </header>
         )}
 
         {/* Active View Canvas */}
-        <main className="flex-1 w-full max-w-[1060px] mx-auto px-5 sm:px-8 pt-6 sm:pt-8 pb-24 lg:pb-10">
+        <main className="flex-1 w-full max-w-[1060px] mx-auto px-5 sm:px-8 pt-6 sm:pt-8 pb-[calc(6rem+env(safe-area-inset-bottom))] lg:pb-10">
           {activeTab === 'today' && (
             <TodayView
               profile={state.profile}
@@ -1801,6 +2170,13 @@ export default function App() {
             />
           )}
 
+          <Suspense
+            fallback={
+              <div className="py-16 text-center text-sm text-umber" role="status">
+                Loading…
+              </div>
+            }
+          >
           {activeTab === 'projects' && (
             <ProjectsView
               activeProjects={activeProjects}
@@ -1866,6 +2242,8 @@ export default function App() {
               ambientSound={state.nudgeSettings.ambientSound}
               ambientVolume={state.nudgeSettings.ambientVolume}
               isAmbientPlaying={isAmbientPlaying}
+              stayOnTaskEnabled={state.nudgeSettings.stayOnTaskEnabled}
+              stayOnTaskIntervalMinutes={state.nudgeSettings.stayOnTaskIntervalMinutes}
               shrinkingStepId={shrinkingStepId}
               shrinkError={shrinkError}
               onToggleRun={() =>
@@ -1888,6 +2266,7 @@ export default function App() {
                       isRunning: false,
                     };
                   }
+                  lastStayOnTaskPingRef.current = now;
                   const nextRem = prev.remainingSeconds === 0 ? prev.durationSeconds : prev.remainingSeconds;
                   return {
                     ...prev,
@@ -1910,6 +2289,7 @@ export default function App() {
                   isRunning: false,
                   halfwayChimePlayed: false,
                   awaitingCheckIn: false,
+                  quietSprint: false,
                 }))
               }
               onSetDurationMinutes={(minutes) =>
@@ -1924,6 +2304,7 @@ export default function App() {
                   isRunning: false,
                   halfwayChimePlayed: false,
                   awaitingCheckIn: false,
+                  quietSprint: false,
                 }))
               }
               onExtendMinutes={(minutes) =>
@@ -1977,6 +2358,7 @@ export default function App() {
                     isRunning: autoRun,
                     halfwayChimePlayed: false,
                     awaitingCheckIn: false,
+                    quietSprint: false,
                   };
                 })
               }
@@ -1986,6 +2368,15 @@ export default function App() {
               onSaveResumeNote={handleSaveResumeNote}
               onToggleZenMode={() =>
                 setFocus((prev) => ({ ...prev, isZenMode: !prev.isZenMode }))
+              }
+              onToggleQuietSprint={() =>
+                setFocus((prev) => {
+                  const nextQuiet = !prev.quietSprint;
+                  if (!nextQuiet) {
+                    lastStayOnTaskPingRef.current = Date.now();
+                  }
+                  return { ...prev, quietSprint: nextQuiet };
+                })
               }
               onSelectTaskStep={(tId, sId) =>
                 setFocus((prev) => ({
@@ -2008,6 +2399,14 @@ export default function App() {
                 setAmbientVolume(vol);
                 handleUpdateNudgeSettings({ ambientVolume: vol });
               }}
+              onChangeStayOnTask={(enabled, mins) => {
+                lastStayOnTaskPingRef.current = Date.now();
+                handleUpdateNudgeSettings(
+                  mins !== undefined
+                    ? { stayOnTaskEnabled: enabled, stayOnTaskIntervalMinutes: mins }
+                    : { stayOnTaskEnabled: enabled }
+                );
+              }}
             />
           )}
 
@@ -2017,11 +2416,15 @@ export default function App() {
               nudgeSettings={state.nudgeSettings}
               fullState={state}
               lastListReminderAt={lastListReminderAt}
+              siriSectionOpenSignal={siriSectionOpenSignal}
               onUpdateProfile={handleUpdateProfile}
               onUpdateNudgeSettings={handleUpdateNudgeSettings}
               onTriggerTestNudge={() => triggerGentleNudge('checkin', true)}
               onTriggerTestListReminder={() => triggerListReminder(true)}
+              onTriggerTestStayOnTask={() => triggerStayOnTaskPing(true)}
+              onTriggerTestRestart={() => triggerRestartNudge(true, true)}
               onPreviewScienceFacts={handlePreviewScienceFacts}
+              onRemoveSavedSpark={handleRemoveSavedSpark}
               onCheckSiriInboxNow={checkSiriInbox}
               onImportState={(imported) => setState(normalizeAppState(imported))}
               onResetAll={() => {
@@ -2031,69 +2434,85 @@ export default function App() {
               }}
             />
           )}
+          </Suspense>
         </main>
       </div>
 
-      {/* AI Brain Dump Modal */}
-      <BrainDumpModal
-        isOpen={brainDumpOpen}
-        autoStartVoice={brainDumpAutoVoice}
-        initialText={brainDumpInitText}
-        autoAnalyzeOnOpen={brainDumpAutoAnalyze}
-        autoOrganizeVoiceDefault={brainDumpAutoOrganizeVoice}
-        initialDrafts={brainDumpInitDrafts}
-        initialEncouragement={brainDumpInitEncouragement}
-        onOpenSiriSetup={() => {
-          setActiveTab('settings');
-          window.setTimeout(() => {
-            document.getElementById('siri-driving-setup')?.scrollIntoView({ behavior: 'smooth' });
-          }, 80);
-        }}
-        activeDailyCount={Math.min(dailyTasks.length, dailyCap)}
-        dailyCap={dailyCap}
-        onClose={() => {
-          setBrainDumpOpen(false);
-          setBrainDumpAutoVoice(false);
-          setBrainDumpInitText('');
-          setBrainDumpAutoAnalyze(false);
-          setBrainDumpAutoOrganizeVoice(false);
-          setBrainDumpInitDrafts(undefined);
-          setBrainDumpInitEncouragement(null);
-        }}
-        onCommitTasks={handleCommitBrainDump}
-      />
+      {/* Lazy-Loaded Modals */}
+      <Suspense fallback={null}>
+        {brainDumpOpen && (
+          <BrainDumpModal
+            isOpen={brainDumpOpen}
+            autoStartVoice={brainDumpAutoVoice}
+            initialText={brainDumpInitText}
+            autoAnalyzeOnOpen={brainDumpAutoAnalyze}
+            autoOrganizeVoiceDefault={brainDumpAutoOrganizeVoice}
+            initialDrafts={brainDumpInitDrafts}
+            initialEncouragement={brainDumpInitEncouragement}
+            onOpenSiriSetup={() => {
+              setBrainDumpOpen(false);
+              setActiveTab('settings');
+              setSiriSectionOpenSignal((n) => n + 1);
+            }}
+            activeDailyCount={Math.min(dailyTasks.length, dailyCap)}
+            dailyCap={dailyCap}
+            onClose={() => {
+              setBrainDumpOpen(false);
+              setBrainDumpAutoVoice(false);
+              setBrainDumpInitText('');
+              setBrainDumpAutoAnalyze(false);
+              setBrainDumpAutoOrganizeVoice(false);
+              setBrainDumpInitDrafts(undefined);
+              setBrainDumpInitEncouragement(null);
+            }}
+            onCommitTasks={handleCommitBrainDump}
+          />
+        )}
 
-      {/* End-of-Day Wind-Down Modal */}
-      <EveningWindDownModal
-        isOpen={windDownOpen}
-        profile={state.profile}
-        unfinishedDailyTasks={dailyTasks}
-        onClose={() => setWindDownOpen(false)}
-        onMoveToLater={(taskId) => handleChangeCategory(taskId, 'later')}
-        onCompleteWindDown={handleCompleteWindDown}
-      />
+        {windDownOpen && (
+          <EveningWindDownModal
+            isOpen={windDownOpen}
+            profile={state.profile}
+            unfinishedDailyTasks={dailyTasks}
+            onClose={() => setWindDownOpen(false)}
+            onMoveToLater={(taskId) => handleChangeCategory(taskId, 'later')}
+            onCompleteWindDown={handleCompleteWindDown}
+          />
+        )}
 
-      {/* History of Science Facts Reward Modal */}
-      <ScienceFactsRewardModal
-        reward={scienceReward}
-        loadingMore={loadingMoreFacts}
-        refreshNotice={factRefreshNotice}
-        onClose={() => {
-          setScienceReward(null);
-          setFactRefreshNotice(null);
-        }}
-        onRefreshFacts={() => {
-          void handleRefreshScienceFacts();
-        }}
-        onUndo={handleUndo}
-      />
+        {scienceReward && (
+          <ScienceFactsRewardModal
+            reward={scienceReward}
+            loadingMore={loadingMoreFacts}
+            refreshNotice={factRefreshNotice}
+            savedSparkIds={savedSparkIds}
+            onToggleSaveSpark={handleToggleSaveSpark}
+            onClose={() => {
+              setScienceReward(null);
+              setFactRefreshNotice(null);
+            }}
+            onRefreshFacts={() => {
+              void handleRefreshScienceFacts();
+            }}
+            onUndo={handleUndo}
+          />
+        )}
+      </Suspense>
 
       {/* Gentle Nudge & Undo Toast */}
       <NudgeToast
         nudge={activeNudge}
-        onDismiss={() => setActiveNudge(null)}
+        onDismiss={() => {
+          if (activeNudge?.kind === 'stay-on-task') {
+            lastStayOnTaskPingRef.current = Date.now();
+          }
+          if (activeNudge?.kind === 'restart') {
+            lastRestartPingRef.current = Date.now();
+          }
+          setActiveNudge(null);
+        }}
         onSnooze={handleSnoozeNudge}
-        onFocusNow={(tId, sId) => handleStartFocus(tId, sId, 5, true)}
+        onFocusNow={(tId, sId, mins) => handleStartFocus(tId, sId, mins ?? 5, true)}
         onShrinkStep={handleShrinkStep}
         onMoveToLater={(tId) => handleChangeCategory(tId, 'later')}
         onUndo={handleUndo}

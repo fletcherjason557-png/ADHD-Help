@@ -1,6 +1,6 @@
-import type { ScienceFact, ScienceFactField } from '../types';
+import type { RewardCategory, RewardTopicMode, ScienceFact, ScienceFactField } from '../types';
 
-const SEEN_FACTS_STORAGE_KEY = 'hearth_seen_science_facts_v1';
+const SEEN_FACTS_STORAGE_KEY = 'hearth_seen_reward_sparks_v2';
 
 export const SCIENCE_FACT_FIELDS: ScienceFactField[] = [
   'Physics',
@@ -661,6 +661,95 @@ export const CURATED_SCIENCE_FACTS: ScienceFact[] = [
   },
 ];
 
+const TAGGED_SCIENCE_SPARKS: ScienceFact[] = CURATED_SCIENCE_FACTS.map((f) => ({
+  ...f,
+  category: 'Science' as const,
+}));
+
+export const CURATED_HISTORY_SPARKS: ScienceFact[] = [
+  { id: 'his-1', year: 'c. 3200 BCE', field: 'Ancient World', category: 'History', title: 'Writing began for barley', fact: 'The earliest Sumerian cuneiform tablets were not poems—they were accounting receipts tracking grain, beer, and livestock.' },
+  { id: 'his-2', year: 'c. 1750 BCE', field: 'Law', category: 'History', title: 'A receipt older than Rome', fact: 'The oldest known customer complaint is a clay tablet from Ur scolding Ea-nāṣir for selling subpar copper ingots.' },
+  { id: 'his-3', year: 'c. 1259 BCE', field: 'Diplomacy', category: 'History', title: 'First surviving peace treaty', fact: 'Egypt and the Hittite Empire ended decades of war with a bilateral treaty whose replica hangs inside the United Nations.' },
+  { id: 'his-4', year: 'c. 539 BCE', field: 'Human Rights', category: 'History', title: 'The Cyrus Cylinder', fact: 'Cyrus the Great issued a clay decree restoring displaced peoples and local temples across Babylon after conquering it.' },
+  { id: 'his-5', year: '490 BCE', field: 'Military History', category: 'History', title: 'The marathon myth', fact: 'Herodotus recorded Pheidippides running from Athens to Sparta—about 150 miles—not merely the 26.2 miles celebrated today.' },
+  { id: 'his-6', year: 'c. 221 BCE', field: 'Governance', category: 'History', title: 'Standardizing an empire', fact: 'Qin Shi Huang unified China’s axle widths, weights, coinage, and script so carts and decrees moved cleanly everywhere.' },
+  { id: 'his-7', year: 'c. 105 CE', field: 'Invention', category: 'History', title: 'Paper replaces silk and bamboo', fact: 'Han court official Cai Lun refined papermaking from mulberry bark, hemp, and old rags, slashing the cost of knowledge.' },
+  { id: 'his-8', year: '868 CE', field: 'Publishing', category: 'History', title: 'Oldest dated printed book', fact: 'The Diamond Sutra, woodblock-printed in Tang China, predates Gutenberg’s Bible by nearly six centuries.' },
+  { id: 'his-9', year: '1066', field: 'British History', category: 'History', title: 'Two invasions in three weeks', fact: 'Harold Godwinson marched 190 miles south after defeating Vikings at Stamford Bridge only to face William at Hastings.' },
+  { id: 'his-10', year: '1215', field: 'Constitutional Law', category: 'History', title: 'Magna Carta’s sharp limit', fact: 'For the first time in English charter law, King John agreed in writing that even the crown sits beneath the law.' },
+  { id: 'his-11', year: '1324', field: 'Economics', category: 'History', title: 'A pilgrimage that moved gold', fact: 'Mali’s emperor Mansa Musa distributed so much gold in Cairo that its local market value took years to recover.' },
+  { id: 'his-12', year: 'c. 1450', field: 'Communications', category: 'History', title: 'Printing multiplies books', fact: 'Within fifty years of Gutenberg’s movable-type press, Europe printed more books than scribes had copied in a millennium.' },
+  { id: 'his-13', year: '1602', field: 'Finance', category: 'History', title: 'First modern stock exchange', fact: 'Amsterdam issued tradable shares in the Dutch East India Company so citizens could buy and sell stakes without waiting years.' },
+  { id: 'his-14', year: '1666', field: 'Urban History', category: 'History', title: 'Fire reshapes London', fact: 'The Great Fire destroyed 13,200 houses yet spurred modern building codes, fire insurance, and Christopher Wren’s St Paul’s.' },
+  { id: 'his-15', year: '1688', field: 'British History', category: 'History', title: 'Parliament claims supremacy', fact: 'The Bill of Rights of 1689 ended unilateral royal taxation and helped establish constitutional monarchy in Britain.' },
+  { id: 'his-16', year: '1755', field: 'Language', category: 'History', title: 'Nine years to define English', fact: 'Samuel Johnson compiled his landmark Dictionary almost single-handedly in a London garret—with witty definitions throughout.' },
+  { id: 'his-17', year: '1769', field: 'Engineering', category: 'History', title: 'Steam decouples from rivers', fact: 'James Watt’s separate condenser cut steam-engine coal use sharply, letting factories move away from rushing water.' },
+  { id: 'his-18', year: '1799', field: 'Archaeology', category: 'History', title: 'One stone, three scripts', fact: 'The Rosetta Stone repeated the same royal decree in hieroglyphics, Demotic, and Greek—handing scholars the key to ancient Egypt.' },
+  { id: 'his-19', year: '1825', field: 'Transport', category: 'History', title: 'Railways shrink Britain', fact: 'The Stockton & Darlington Railway opened the first public steam passenger line, rewriting how humans judged distance.' },
+  { id: 'his-20', year: '1840', field: 'Civic Life', category: 'History', title: 'The Penny Black stamp', fact: 'Prepaid postage revolutionized everyday mail—so ordinary people could write across Britain for a single penny.' },
+  { id: 'his-21', year: '1851', field: 'Culture', category: 'History', title: 'Glass palaces and public wonder', fact: 'London’s Great Exhibition drew six million visitors—nearly a third of Britain’s population—into the prefabricated Crystal Palace.' },
+  { id: 'his-22', year: '1863', field: 'Cities', category: 'History', title: 'Trains go underground', fact: 'London’s Metropolitan Railway launched the world’s first underground passenger metro between Paddington and Farringdon.' },
+  { id: 'his-23', year: '1884', field: 'Timekeeping', category: 'History', title: 'World agrees on noon', fact: 'An international conference placed the Prime Meridian at Greenwich, ending the chaos of every town running its own clock.' },
+  { id: 'his-24', year: '1893', field: 'Democracy', category: 'History', title: 'First universal women’s vote', fact: 'New Zealand became the first self-governing nation to grant women the right to vote in parliamentary elections.' },
+  { id: 'his-25', year: '1903', field: 'Aviation', category: 'History', title: 'Twelve seconds that changed travel', fact: 'The Wright brothers’ first powered flight at Kitty Hawk covered 120 feet—shorter than a modern airliner’s wingspan.' },
+  { id: 'his-26', year: '1914', field: 'Solidarity', category: 'History', title: 'The Christmas Truce', fact: 'Along parts of the Western Front, exhausted soldiers briefly laid down rifles to sing carols and exchange rations.' },
+  { id: 'his-27', year: '1922', field: 'Archaeology', category: 'History', title: '“Wonderful things”', fact: 'Howard Carter peered into Tutankhamun’s nearly intact tomb, revealing thousands of objects untouched for over 3,200 years.' },
+  { id: 'his-28', year: '1948', field: 'Public Health', category: 'History', title: 'Birth of the NHS', fact: 'On 5 July 1948, Britain launched healthcare free at the point of delivery—the first universal system funded directly through taxes.' },
+  { id: 'his-29', year: '1953', field: 'Exploration', category: 'History', title: 'Two men atop Everest', fact: 'Tenzing Norgay and Edmund Hillary summited Everest on 29 May; news reached London on the morning of Elizabeth II’s coronation.' },
+  { id: 'his-30', year: '1956', field: 'Trade', category: 'History', title: 'A steel box shrinks the world', fact: 'Malcom McLean’s standardized shipping container slashed port loading costs and built the backbone of global trade.' },
+  { id: 'his-31', year: '1969', field: 'Space History', category: 'History', title: 'Two flags, one shared plaque', fact: 'Apollo 11 left a plaque on the Moon reading: “We came in peace for all mankind”—watched live by roughly 600 million people.' },
+  { id: 'his-32', year: '1971', field: 'Postal History', category: 'History', title: 'The first email', fact: 'Ray Tomlinson chose the @ symbol to separate user from machine and sent himself a test message—likely “QWERTYUIOP.”' },
+  { id: 'his-33', year: '1989', field: 'World History', category: 'History', title: 'A wall falls in one evening', fact: 'A rushed press-conference answer opened Berlin’s border checkpoints prematurely; within hours crowds climbed the Wall with hammers.' },
+  { id: 'his-34', year: '1994', field: 'Infrastructure', category: 'History', title: 'Britain reconnects to Europe', fact: 'The Channel Tunnel linked Folkestone and Coquelles beneath the seabed—the longest undersea section of any tunnel on Earth.' },
+  { id: 'his-35', year: 'c. 1000', field: 'Navigation', category: 'History', title: 'Polynesian star highways', fact: 'Wayfinders crossed thousands of miles of open Pacific using stars, ocean swells, and bird flight paths—with zero compasses.' },
+  { id: 'his-36', year: '1911', field: 'Polar Exploration', category: 'History', title: 'Preparation wins the South Pole', fact: 'Roald Amundsen reached the South Pole 34 days ahead of Scott largely by relying on sled dogs, fur clothing, and depots.' },
+];
+
+export const CURATED_PHILOSOPHY_SPARKS: ScienceFact[] = [
+  { id: 'phi-1', year: 'c. 400 BCE', field: 'Epistemology', category: 'Philosophy', title: 'Socrates’ sharp edge', fact: 'Wisdom begins the moment you stop pretending you already know—curiosity beats certainty every time.' },
+  { id: 'phi-2', year: 'c. 380 BCE', field: 'Metaphysics', category: 'Philosophy', title: 'Shadows on the cave wall', fact: 'Plato warned we often mistake familiar habits and noise for reality until we step outside and test them.' },
+  { id: 'phi-3', year: 'c. 340 BCE', field: 'Ethics', category: 'Philosophy', title: 'Excellence is a habit', fact: 'Aristotle held that character is shaped less by grand intentions than by the small, repeated actions of ordinary days.' },
+  { id: 'phi-4', year: 'c. 300 BCE', field: 'Stoicism', category: 'Philosophy', title: 'Focus only on your lane', fact: 'Epictetus split life in two: what rests in your control, and what does not. Energy spent outside your lane is wasted.' },
+  { id: 'phi-5', year: 'c. 170 CE', field: 'Stoicism', category: 'Philosophy', title: 'Marcus Aurelius on obstacles', fact: '“The impediment to action advances action. What stands in the way becomes the way.”' },
+  { id: 'phi-6', year: 'c. 65 CE', field: 'Stoicism', category: 'Philosophy', title: 'Seneca on borrowed dread', fact: '“We suffer more often in imagination than in reality.” Starting the task shrinks the monster.' },
+  { id: 'phi-7', year: 'c. 500 BCE', field: 'Taoism', category: 'Philosophy', title: 'Laozi on momentum', fact: '“A journey of a thousand miles begins with a single step”—friction lives mostly at the threshold.' },
+  { id: 'phi-8', year: 'c. 500 BCE', field: 'Change', category: 'Philosophy', title: 'Heraclitus’ river', fact: 'You never step into the same river twice—both the world and you are already moving.' },
+  { id: 'phi-9', year: 'c. 1320', field: 'Logic', category: 'Philosophy', title: 'Occam’s Razor', fact: 'When two explanations fit the facts equally well, start with the simpler one before multiplying complexity.' },
+  { id: 'phi-10', year: '1637', field: 'Rationalism', category: 'Philosophy', title: 'Descartes’ bedrock', fact: 'Strip away every shaky assumption until one unassailable truth remains: doubting itself proves a thinker exists.' },
+  { id: 'phi-11', year: '1677', field: 'Ethics', category: 'Philosophy', title: 'Spinoza on understanding', fact: 'Treat human frustrations with curiosity rather than contempt: “Do not weep, do not wax indignant. Understand.”' },
+  { id: 'phi-12', year: '1739', field: 'Empiricism', category: 'Philosophy', title: 'Hume’s humility', fact: 'Just because the Sun rose every past morning does not prove it logically—experience guides us, certainty rarely does.' },
+  { id: 'phi-13', year: '1785', field: 'Ethics', category: 'Philosophy', title: 'Kant’s dignity rule', fact: 'Always treat people—yourself included—as ends in themselves, never merely as tools to squeeze output from.' },
+  { id: 'phi-14', year: '1843', field: 'Existentialism', category: 'Philosophy', title: 'Kierkegaard on hindsight', fact: '“Life can only be understood backwards; but it must be lived forwards.” Action precedes clarity.' },
+  { id: 'phi-15', year: '1859', field: 'Political Philosophy', category: 'Philosophy', title: 'Mill’s experiment in living', fact: 'John Stuart Mill argued freedom matters because diverse “experiments in living” reveal better ways to flourish.' },
+  { id: 'phi-16', year: '1882', field: 'Agency', category: 'Philosophy', title: 'Amor fati', fact: 'Nietzsche urged not merely enduring necessity, but loving what is real enough to build fiercely from it.' },
+  { id: 'phi-17', year: '1890', field: 'Psychology & Philosophy', category: 'Philosophy', title: 'William James on attention', fact: '“My experience is what I agree to attend to.” Attention is the sculptor of your entire day.' },
+  { id: 'phi-18', year: '1905', field: 'Time', category: 'Philosophy', title: 'Santayana’s warning', fact: 'Those who cannot remember the past are condemned to repeat it—notes and breadcrumbs rescue Future You.' },
+  { id: 'phi-19', year: '1921', field: 'Language', category: 'Philosophy', title: 'Wittgenstein’s ladder', fact: 'Clarity beats cleverness: “Whereof one cannot speak, thereof one must be silent.”' },
+  { id: 'phi-20', year: '1934', field: 'Philosophy of Science', category: 'Philosophy', title: 'Popper’s falsifiability', fact: 'A sharp theory sticks its neck out to be tested; real progress comes from spotting errors early and correcting them.' },
+  { id: 'phi-21', year: '1942', field: 'Existentialism', category: 'Philosophy', title: 'Camus on persistence', fact: 'Finding joy inside repetitive, imperfect work is quiet rebellion: “One must imagine Sisyphus happy.”' },
+  { id: 'phi-22', year: '1946', field: 'Meaning', category: 'Philosophy', title: 'Sartre on making yourself', fact: 'You are not trapped in yesterday’s draft—every concrete choice rewrites who you become next.' },
+  { id: 'phi-23', year: '1958', field: 'Action', category: 'Philosophy', title: 'Hannah Arendt on beginnings', fact: 'Every human carries natality—the capacity to start something genuinely new, even after a false start.' },
+  { id: 'phi-24', year: '1971', field: 'Justice', category: 'Philosophy', title: 'Rawls’ veil of ignorance', fact: 'Want to test whether a rule is fair? Ask if you would still pick it without knowing which seat you’ll occupy.' },
+  { id: 'phi-25', year: '1962', field: 'Philosophy of Science', category: 'Philosophy', title: 'Paradigm shifts', fact: 'Thomas Kuhn showed knowledge doesn’t crawl in a straight line—old mental maps break, then snap into sharper ones.' },
+  { id: 'phi-26', year: 'c. 300 BCE', field: 'Epicureanism', category: 'Philosophy', title: 'Enough is wealth', fact: 'Epicurus noted that peace arrives faster by trimming artificial desires than by endlessly chasing bigger prizes.' },
+  { id: 'phi-27', year: 'c. 500 BCE', field: 'Confucianism', category: 'Philosophy', title: 'Rectifying names', fact: 'Confucius warned that sloppy words breed sloppy thinking—name a task precisely and friction drops.' },
+  { id: 'phi-28', year: 'c. 300 BCE', field: 'Identity', category: 'Philosophy', title: 'Ship of Theseus', fact: 'If every plank is replaced one by one, is it still the same ship? Small daily updates rebuild you completely.' },
+  { id: 'phi-29', year: '1931', field: 'Maps & Reality', category: 'Philosophy', title: 'The map is not the territory', fact: 'Alfred Korzybski reminded us that your plan is a rough sketch—adjust it the moment real life surprises you.' },
+  { id: 'phi-30', year: '1945', field: 'Critical Thinking', category: 'Philosophy', title: 'Hanlon’s Razor', fact: 'Before assuming malice, check for ordinary tiredness, oversight, or overwhelm—calm beats spiraling.' },
+  { id: 'phi-31', year: '1964', field: 'Ethics', category: 'Philosophy', title: 'Beauvoir on ambiguity', fact: 'Simone de Beauvoir showed freedom feels dizzying because no perfect script exists—pick one real step anyway.' },
+  { id: 'phi-32', year: 'c. 1600', field: 'Doubt', category: 'Philosophy', title: 'Montaigne’s question', fact: 'Michel de Montaigne carved “What do I know?” into a ceiling beam—staying playful, humble, and unfinished.' },
+  { id: 'phi-33', year: 'c. 500 BCE', field: 'Buddhism', category: 'Philosophy', title: 'The second arrow', fact: 'Pain is the first arrow; beating yourself up for feeling it is the optional second arrow.' },
+  { id: 'phi-34', year: '1950', field: 'Pragmatism', category: 'Philosophy', title: 'Good enough beats unbuilt', fact: 'Voltaire popularized the sharp maxim: “The perfect is the enemy of the good.” Done beats imagined.' },
+  { id: 'phi-35', year: 'c. 100 CE', field: 'Stoicism', category: 'Philosophy', title: 'Use the moment cleanly', fact: 'Epictetus asked: “How long are you going to wait before you demand the best for yourself?” Today is small enough to start.' },
+  { id: 'phi-36', year: '1984', field: 'Ethics of Craft', category: 'Philosophy', title: 'Internal goods', fact: 'Alasdair MacIntyre argued satisfaction deepens when you care about the craft of the step itself, not just applause.' },
+];
+
+export const ALL_REWARD_SPARKS: ScienceFact[] = [
+  ...TAGGED_SCIENCE_SPARKS,
+  ...CURATED_HISTORY_SPARKS,
+  ...CURATED_PHILOSOPHY_SPARKS,
+];
+
 function loadSeenIds(): string[] {
   if (typeof window === 'undefined') return [];
   try {
@@ -691,27 +780,70 @@ function shuffle<T>(items: T[]): T[] {
   return arr;
 }
 
-export function drawThreeScienceFacts(excludeIds: string[] = []): ScienceFact[] {
+function pickOneFromCategory(
+  sourcePool: ScienceFact[],
+  seenSet: Set<string>,
+  excludeSet: Set<string>
+): { item: ScienceFact; resetCategory: boolean } {
+  let candidates = sourcePool.filter((f) => !seenSet.has(f.id) && !excludeSet.has(f.id));
+  let resetCategory = false;
+  if (candidates.length === 0) {
+    resetCategory = true;
+    candidates = sourcePool.filter((f) => !excludeSet.has(f.id));
+    if (candidates.length === 0) candidates = sourcePool;
+  }
+  const picked = shuffle(candidates)[0];
+  return { item: { ...picked, source: 'curated' }, resetCategory };
+}
+
+export function drawThreeRewardSparks(
+  mode: RewardTopicMode = 'balanced',
+  excludeIds: string[] = []
+): ScienceFact[] {
   const excludeSet = new Set(excludeIds);
   let seenIds = loadSeenIds();
-  let seenSet = new Set(seenIds);
+  const seenSet = new Set(seenIds);
 
-  let pool = CURATED_SCIENCE_FACTS.filter((f) => !seenSet.has(f.id) && !excludeSet.has(f.id));
-  if (pool.length < 3) {
-    // Reset seen pool while avoiding immediate back-to-back repeats
-    seenIds = [];
-    seenSet = new Set();
-    pool = CURATED_SCIENCE_FACTS.filter((f) => !excludeSet.has(f.id));
-    if (pool.length < 3) {
-      pool = [...CURATED_SCIENCE_FACTS];
+  if (mode === 'balanced') {
+    const hist = pickOneFromCategory(CURATED_HISTORY_SPARKS, seenSet, excludeSet);
+    const phil = pickOneFromCategory(CURATED_PHILOSOPHY_SPARKS, seenSet, excludeSet);
+    const sci = pickOneFromCategory(TAGGED_SCIENCE_SPARKS, seenSet, excludeSet);
+
+    if (hist.resetCategory) {
+      seenIds = seenIds.filter((id) => !id.startsWith('his-'));
     }
+    if (phil.resetCategory) {
+      seenIds = seenIds.filter((id) => !id.startsWith('phi-'));
+    }
+    if (sci.resetCategory) {
+      const sciIds = new Set(TAGGED_SCIENCE_SPARKS.map((s) => s.id));
+      seenIds = seenIds.filter((id) => !sciIds.has(id));
+    }
+
+    const picked = [hist.item, phil.item, sci.item];
+    saveSeenIds([...new Set([...seenIds, ...picked.map((f) => f.id)])]);
+    return picked;
+  }
+
+  const targetPool =
+    mode === 'history'
+      ? CURATED_HISTORY_SPARKS
+      : mode === 'philosophy'
+      ? CURATED_PHILOSOPHY_SPARKS
+      : TAGGED_SCIENCE_SPARKS;
+
+  let pool = targetPool.filter((f) => !seenSet.has(f.id) && !excludeSet.has(f.id));
+  if (pool.length < 3) {
+    const targetIds = new Set(targetPool.map((x) => x.id));
+    seenIds = seenIds.filter((id) => !targetIds.has(id));
+    pool = targetPool.filter((f) => !excludeSet.has(f.id));
+    if (pool.length < 3) pool = [...targetPool];
   }
 
   const shuffled = shuffle(pool);
   const picked: ScienceFact[] = [];
-  const usedFields = new Set<ScienceFactField>();
+  const usedFields = new Set<string>();
 
-  // First pass: prefer 3 distinct scientific fields for variety
   for (const candidate of shuffled) {
     if (picked.length === 3) break;
     if (!usedFields.has(candidate.field)) {
@@ -719,8 +851,6 @@ export function drawThreeScienceFacts(excludeIds: string[] = []): ScienceFact[] 
       usedFields.add(candidate.field);
     }
   }
-
-  // Second pass: fill any remaining slots if fewer than 3 fields remained
   if (picked.length < 3) {
     const pickedIds = new Set(picked.map((f) => f.id));
     for (const candidate of shuffled) {
@@ -732,37 +862,54 @@ export function drawThreeScienceFacts(excludeIds: string[] = []): ScienceFact[] 
     }
   }
 
-  const updatedSeen = [...new Set([...seenIds, ...picked.map((f) => f.id)])];
-  saveSeenIds(updatedSeen);
-
+  saveSeenIds([...new Set([...seenIds, ...picked.map((f) => f.id)])]);
   return picked;
+}
+
+export function drawThreeScienceFacts(excludeIds: string[] = []): ScienceFact[] {
+  return drawThreeRewardSparks('science', excludeIds);
 }
 
 export async function fetchAiScienceFacts(
   excludeTitles: string[] = [],
-  completedStep?: string
+  completedStep?: string,
+  topicMode: RewardTopicMode = 'balanced'
 ): Promise<ScienceFact[] | null> {
   try {
     const res = await fetch('/api/ai/science-facts', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ excludeTitles, completedStep }),
+      body: JSON.stringify({ excludeTitles, completedStep, topicMode }),
     });
     if (!res.ok) return null;
     const data = await res.json();
     if (!Array.isArray(data?.facts) || data.facts.length === 0) return null;
 
-    const validFields = new Set<ScienceFactField>(SCIENCE_FACT_FIELDS);
+    const validCategories = new Set<RewardCategory>(['History', 'Philosophy', 'Science']);
+    const fallbackCategory: RewardCategory =
+      topicMode === 'history'
+        ? 'History'
+        : topicMode === 'philosophy'
+        ? 'Philosophy'
+        : 'Science';
+
     const parsed: ScienceFact[] = data.facts
       .slice(0, 3)
       .map((item: Record<string, unknown>, idx: number) => {
-        const rawField = String(item.field ?? 'Physics') as ScienceFactField;
-        const field: ScienceFactField = validFields.has(rawField) ? rawField : 'Physics';
+        const rawCat = String(item.category ?? '') as RewardCategory;
+        const balancedFallback: RewardCategory =
+          idx === 0 ? 'History' : idx === 1 ? 'Philosophy' : 'Science';
+        const category: RewardCategory = validCategories.has(rawCat)
+          ? rawCat
+          : topicMode === 'balanced'
+          ? balancedFallback
+          : fallbackCategory;
         return {
-          id: `ai-fact-${Date.now().toString(36)}-${idx}`,
-          year: String(item.year ?? '').trim() || 'History',
-          field,
-          title: String(item.title ?? 'Scientific Milestone').trim(),
+          id: `ai-spark-${Date.now().toString(36)}-${idx}`,
+          year: String(item.year ?? '').trim() || category,
+          field: String(item.field ?? category).trim() || category,
+          category,
+          title: String(item.title ?? 'Sharp Spark').trim(),
           fact: String(item.fact ?? '').trim(),
           source: 'ai' as const,
         };

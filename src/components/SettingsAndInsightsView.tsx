@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
+  Bookmark,
   Car,
   Check,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Cloud,
   Coffee,
@@ -13,14 +16,26 @@ import {
   Loader2,
   Mic,
   Moon,
+  Palette,
   Plus,
   RotateCcw,
+  RotateCw,
+  Square,
   Trash2,
   Upload,
   User,
   Volume2,
+  Zap,
 } from 'lucide-react';
-import type { AppState, ChimeStyle, NudgeSettings, UserProfile } from '../types';
+import type {
+  AppState,
+  ChimeStyle,
+  ColorTheme,
+  NudgeSettings,
+  RewardCategory,
+  RewardTopicMode,
+  UserProfile,
+} from '../types';
 import {
   generateLinkCode,
   getTimeCalibrationSummary,
@@ -36,6 +51,7 @@ import {
   isSpeechSynthesisSupported,
   sendSiriBrainDump,
   speakText,
+  stopSpeaking,
 } from '../lib/siri';
 import {
   generateSyncCode,
@@ -51,11 +67,15 @@ interface SettingsAndInsightsViewProps {
   nudgeSettings: NudgeSettings;
   fullState: AppState;
   lastListReminderAt: number;
+  siriSectionOpenSignal?: number;
   onUpdateProfile: (patch: Partial<UserProfile>) => void;
   onUpdateNudgeSettings: (patch: Partial<NudgeSettings>) => void;
   onTriggerTestNudge: () => void;
   onTriggerTestListReminder: () => void;
+  onTriggerTestStayOnTask: () => void;
+  onTriggerTestRestart: () => void;
   onPreviewScienceFacts: () => void;
+  onRemoveSavedSpark: (sparkId: string) => void;
   onCheckSiriInboxNow: () => Promise<number>;
   onImportState: (imported: AppState) => void;
   onResetAll: () => void;
@@ -73,11 +93,15 @@ export function SettingsAndInsightsView({
   nudgeSettings,
   fullState,
   lastListReminderAt,
+  siriSectionOpenSignal = 0,
   onUpdateProfile,
   onUpdateNudgeSettings,
   onTriggerTestNudge,
   onTriggerTestListReminder,
+  onTriggerTestStayOnTask,
+  onTriggerTestRestart,
   onPreviewScienceFacts,
+  onRemoveSavedSpark,
   onCheckSiriInboxNow,
   onImportState,
   onResetAll,
@@ -88,6 +112,14 @@ export function SettingsAndInsightsView({
   const [confirmReset, setConfirmReset] = useState(false);
   const [newBreakItem, setNewBreakItem] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Collapsible secondary sections (keep mobile settings concise)
+  const [savedSparksOpen, setSavedSparksOpen] = useState(false);
+  const [savedCategoryFilter, setSavedCategoryFilter] = useState<'All' | RewardCategory>('All');
+  const [speakingSparkId, setSpeakingSparkId] = useState<string | null>(null);
+  const [siriOpen, setSiriOpen] = useState(false);
+  const [breakMenuOpen, setBreakMenuOpen] = useState(false);
+  const [syncBackupOpen, setSyncBackupOpen] = useState(false);
 
   // Sync Vault state
   const [syncCode, setSyncCode] = useState(() => loadSyncMeta().syncCode);
@@ -143,6 +175,46 @@ export function SettingsAndInsightsView({
     const interval = window.setInterval(() => setNowMs(Date.now()), 30_000);
     return () => window.clearInterval(interval);
   }, []);
+
+  useEffect(() => {
+    return () => {
+      stopSpeaking();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (siriSectionOpenSignal > 0) {
+      setSiriOpen(true);
+      window.requestAnimationFrame(() => {
+        document.getElementById('siri-driving-setup')?.scrollIntoView({ behavior: 'smooth' });
+      });
+    }
+  }, [siriSectionOpenSignal]);
+
+  const savedSparkCounts = useMemo(() => {
+    const counts = { All: profile.savedSparks.length, History: 0, Philosophy: 0, Science: 0 };
+    for (const s of profile.savedSparks) {
+      const cat: RewardCategory =
+        s.category === 'History' || s.category === 'Philosophy' ? s.category : 'Science';
+      counts[cat] += 1;
+    }
+    return counts;
+  }, [profile.savedSparks]);
+
+  const filteredSavedSparks = useMemo(() => {
+    if (savedCategoryFilter === 'All') return profile.savedSparks;
+    return profile.savedSparks.filter((s) => (s.category ?? 'Science') === savedCategoryFilter);
+  }, [profile.savedSparks, savedCategoryFilter]);
+
+  const handleReadSavedSpark = (sparkId: string, text: string) => {
+    if (speakingSparkId === sparkId) {
+      stopSpeaking();
+      setSpeakingSparkId(null);
+      return;
+    }
+    const started = speakText(text, () => setSpeakingSparkId(null));
+    if (started) setSpeakingSparkId(sparkId);
+  };
 
   const calibration = useMemo(
     () => getTimeCalibrationSummary(profile.calibrationSamples),
@@ -510,6 +582,105 @@ export function SettingsAndInsightsView({
               </div>
             </div>
 
+            {/* Frequent Stay-On-Task & Task Restart Pings */}
+            <div className="p-4 rounded-xl bg-cream border border-stone-border space-y-4">
+              <div className="space-y-2.5">
+                <label className="flex items-start justify-between gap-4 cursor-pointer">
+                  <div className="flex items-start gap-2.5">
+                    <Zap className="w-4 h-4 text-sage mt-0.5 shrink-0" />
+                    <div>
+                      <span className="block text-sm font-semibold text-ink">
+                        Frequent Stay-On-Task Pings
+                      </span>
+                      <span className="block text-xs text-umber">
+                        Short rhythmic check-ins to catch attention drift mid-task while working or running a focus timer.
+                      </span>
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={nudgeSettings.stayOnTaskEnabled}
+                    onChange={(e) => onUpdateNudgeSettings({ stayOnTaskEnabled: e.target.checked })}
+                    className="w-4.5 h-4.5 accent-sage rounded shrink-0 mt-0.5"
+                  />
+                </label>
+
+                <div className="flex flex-wrap items-center gap-2 pl-6">
+                  <select
+                    aria-label="Stay-on-task ping frequency"
+                    value={nudgeSettings.stayOnTaskIntervalMinutes}
+                    disabled={!nudgeSettings.stayOnTaskEnabled}
+                    onChange={(e) =>
+                      onUpdateNudgeSettings({ stayOnTaskIntervalMinutes: Number(e.target.value) })
+                    }
+                    className="flex-1 min-w-[160px] px-3 py-1.5 text-xs bg-paper border border-stone-border rounded-lg text-ink disabled:opacity-50"
+                  >
+                    {[1, 2, 3, 5, 10, 15, 20, 30].map((m) => (
+                      <option key={m} value={m}>
+                        Every {m} minute{m === 1 ? '' : 's'}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={onTriggerTestStayOnTask}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-sage text-white hover:bg-sage-dark transition-colors whitespace-nowrap"
+                  >
+                    <Zap className="w-3.5 h-3.5" />
+                    <span>Test Stay-On-Task Ping</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-stone-border/70 space-y-2.5">
+                <label className="flex items-start justify-between gap-4 cursor-pointer">
+                  <div className="flex items-start gap-2.5">
+                    <RotateCw className="w-4 h-4 text-clay mt-0.5 shrink-0" />
+                    <div>
+                      <span className="block text-sm font-semibold text-ink">
+                        Task Restart Nudges
+                      </span>
+                      <span className="block text-xs text-umber">
+                        Reminds you to restart a paused focus timer or partially completed task before momentum slips away.
+                      </span>
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={nudgeSettings.restartReminderEnabled}
+                    onChange={(e) => onUpdateNudgeSettings({ restartReminderEnabled: e.target.checked })}
+                    className="w-4.5 h-4.5 accent-clay rounded shrink-0 mt-0.5"
+                  />
+                </label>
+
+                <div className="flex flex-wrap items-center gap-2 pl-6">
+                  <select
+                    aria-label="Task restart reminder delay"
+                    value={nudgeSettings.restartReminderMinutes}
+                    disabled={!nudgeSettings.restartReminderEnabled}
+                    onChange={(e) =>
+                      onUpdateNudgeSettings({ restartReminderMinutes: Number(e.target.value) })
+                    }
+                    className="flex-1 min-w-[160px] px-3 py-1.5 text-xs bg-paper border border-stone-border rounded-lg text-ink disabled:opacity-50"
+                  >
+                    {[2, 5, 10, 15, 20, 30].map((m) => (
+                      <option key={m} value={m}>
+                        After {m} minutes paused/idle
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={onTriggerTestRestart}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-clay text-white hover:bg-clay-dark transition-colors whitespace-nowrap"
+                  >
+                    <RotateCw className="w-3.5 h-3.5" />
+                    <span>Test Restart Nudge</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
             <label className="flex items-center justify-between gap-4 cursor-pointer pt-1">
               <div>
                 <span className="block text-sm font-medium text-ink">Enable gentle drift check-ins</span>
@@ -752,18 +923,83 @@ export function SettingsAndInsightsView({
             </form>
           </section>
 
-          {/* Mini-Task Science Fact Rewards */}
+          {/* Visual Colour Theme */}
           <section className="bg-paper border border-stone-border rounded-xl p-6 space-y-3.5">
             <div className="flex items-center justify-between gap-2">
               <h2 className="font-display text-lg font-semibold text-ink">
-                Mini-Task Science Rewards
+                Visual Colour Theme
+              </h2>
+              <Palette className="w-4.5 h-4.5 text-sage" />
+            </div>
+            <p className="text-xs text-umber">
+              Pick a bold, high-contrast palette that stays crisp and motivating on desktop and iPhone.
+            </p>
+            <div className="grid grid-cols-1 gap-2">
+              {(
+                [
+                  {
+                    id: 'cobalt' as ColorTheme,
+                    name: 'Cobalt & Coral',
+                    desc: 'Electric blue, vivid coral, crisp white',
+                    swatches: ['#2563EB', '#F43F5E', '#D97706'],
+                  },
+                  {
+                    id: 'midnight' as ColorTheme,
+                    name: 'Midnight Neon',
+                    desc: 'High-contrast OLED dark + indigo & rose',
+                    swatches: ['#0A0F1F', '#6366F1', '#F43F5E'],
+                  },
+                  {
+                    id: 'emerald' as ColorTheme,
+                    name: 'Emerald & Magenta',
+                    desc: 'Vivid emerald, sharp magenta, tangerine',
+                    swatches: ['#059669', '#DB2777', '#EA580C'],
+                  },
+                ]
+              ).map((theme) => {
+                const active = nudgeSettings.colorTheme === theme.id;
+                return (
+                  <button
+                    key={theme.id}
+                    type="button"
+                    onClick={() => onUpdateNudgeSettings({ colorTheme: theme.id })}
+                    className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border text-left transition-colors ${
+                      active
+                        ? 'bg-sage-soft border-sage ring-1 ring-sage'
+                        : 'bg-cream border-stone-border hover:border-stone-strong'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <span className="block text-sm font-semibold text-ink">{theme.name}</span>
+                      <span className="block text-[11px] text-umber">{theme.desc}</span>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0" aria-hidden="true">
+                      {theme.swatches.map((hex) => (
+                        <span
+                          key={hex}
+                          className="w-4.5 h-4.5 rounded-full border border-white/60 shadow-xs"
+                          style={{ backgroundColor: hex }}
+                        />
+                      ))}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Task & Mini-Task Rewards */}
+          <section className="bg-paper border border-stone-border rounded-xl p-6 space-y-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-display text-lg font-semibold text-ink">
+                Task &amp; Mini-Task Rewards
               </h2>
               <FlaskConical className="w-4.5 h-4.5 text-sage" />
             </div>
 
             <label className="flex items-start justify-between gap-3 cursor-pointer">
               <span className="text-xs text-umber leading-relaxed">
-                Reward every completed mini-task with 3 History of Science facts (curated offline deck of 90 facts + optional AI refresh).
+                Unlock 3 short, sharp facts &amp; statements after every completed mini-task or task (162 offline sparks + optional AI refresh).
               </span>
               <input
                 type="checkbox"
@@ -775,13 +1011,33 @@ export function SettingsAndInsightsView({
               />
             </label>
 
+            <div>
+              <label htmlFor="reward-topic-mode" className="block text-xs font-medium text-umber mb-1">
+                Reward style
+              </label>
+              <select
+                id="reward-topic-mode"
+                value={nudgeSettings.rewardTopicMode}
+                disabled={!nudgeSettings.scienceFactRewardsEnabled}
+                onChange={(e) =>
+                  onUpdateNudgeSettings({ rewardTopicMode: e.target.value as RewardTopicMode })
+                }
+                className="w-full px-3 py-2 text-xs bg-cream border border-stone-border rounded-lg text-ink disabled:opacity-50"
+              >
+                <option value="balanced">Balanced: History + Philosophy + Science</option>
+                <option value="science">Science Only</option>
+                <option value="history">History Only</option>
+                <option value="philosophy">Philosophy Only</option>
+              </select>
+            </div>
+
             <button
               type="button"
               onClick={onPreviewScienceFacts}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border border-stone-strong bg-cream text-ink hover:bg-linen transition-colors whitespace-nowrap"
             >
               <FlaskConical className="w-3.5 h-3.5 text-sage" />
-              <span>Preview 3 Facts</span>
+              <span>Preview 3 Sparks</span>
             </button>
           </section>
 
@@ -826,26 +1082,193 @@ export function SettingsAndInsightsView({
         </div>
       </div>
 
-      {/* Siri & Hands-Free Driving Brain Dump */}
+      {/* Collapsible Saved Sparks Collection */}
+      <section
+        aria-labelledby="saved-sparks-heading"
+        className="bg-paper border border-stone-border rounded-xl overflow-hidden"
+      >
+        <button
+          type="button"
+          onClick={() => setSavedSparksOpen((open) => !open)}
+          aria-expanded={savedSparksOpen}
+          className="w-full min-h-[44px] px-6 py-4 flex items-center justify-between gap-4 text-left hover:bg-cream/60 transition-colors"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <Bookmark className="w-5 h-5 text-ochre shrink-0" />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 id="saved-sparks-heading" className="font-display text-lg font-semibold text-ink">
+                  Saved Sparks
+                </h2>
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-ochre-soft text-ochre tabular-nums">
+                  {profile.savedSparks.length} saved
+                </span>
+              </div>
+              <p className="text-xs text-umber mt-0.5 truncate">
+                Your bookmarked History, Philosophy &amp; Science facts from completed tasks.
+              </p>
+            </div>
+          </div>
+          {savedSparksOpen ? (
+            <ChevronUp className="w-5 h-5 text-umber shrink-0" />
+          ) : (
+            <ChevronDown className="w-5 h-5 text-umber shrink-0" />
+          )}
+        </button>
+
+        {savedSparksOpen && (
+          <div className="px-6 pb-6 pt-3 border-t border-stone-border/80 space-y-4">
+            {profile.savedSparks.length === 0 ? (
+              <p className="text-xs text-umber leading-relaxed">
+                No sparks saved yet. Tap the bookmark icon on any reward spark after finishing a mini-task (or click Preview 3 Sparks above) to keep favourites here.
+              </p>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter saved sparks by category">
+                  {(['All', 'History', 'Philosophy', 'Science'] as const).map((cat) => {
+                    const active = savedCategoryFilter === cat;
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setSavedCategoryFilter(cat)}
+                        className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors ${
+                          active
+                            ? 'bg-sage text-white border-sage'
+                            : 'bg-cream border-stone-border text-umber hover:text-ink'
+                        }`}
+                      >
+                        {cat} ({savedSparkCounts[cat]})
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {filteredSavedSparks.length === 0 ? (
+                  <p className="text-xs text-umber">No saved {savedCategoryFilter} sparks yet.</p>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {filteredSavedSparks.map((spark) => {
+                      const cat: RewardCategory =
+                        spark.category === 'History' || spark.category === 'Philosophy'
+                          ? spark.category
+                          : 'Science';
+                      const catBadgeClass =
+                        cat === 'History'
+                          ? 'bg-ochre-soft text-ochre border border-ochre/25'
+                          : cat === 'Philosophy'
+                          ? 'bg-clay-soft text-clay-dark border border-clay/25'
+                          : 'bg-sage-soft text-sage-dark border border-sage/25';
+                      return (
+                        <article
+                          key={spark.id}
+                          className="p-3.5 rounded-xl bg-cream border border-stone-border flex items-start gap-3"
+                        >
+                          <div className="flex-1 min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${catBadgeClass}`}>
+                                {cat}
+                              </span>
+                              <span className="font-mono text-[10px] text-umber tabular-nums">
+                                {spark.year}
+                              </span>
+                              <span className="text-[10px] text-umber">{spark.field}</span>
+                            </div>
+                            <h3 className="font-display text-sm font-semibold text-ink leading-snug">
+                              {spark.title}
+                            </h3>
+                            <p className="text-xs text-umber leading-relaxed">{spark.fact}</p>
+                          </div>
+
+                          <div className="flex flex-col items-center gap-1 shrink-0">
+                            {speechAvailable && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleReadSavedSpark(
+                                    spark.id,
+                                    `${cat}. ${spark.year}, ${spark.field}. ${spark.title}. ${spark.fact}`
+                                  )
+                                }
+                                aria-label={speakingSparkId === spark.id ? 'Stop reading spark' : `Read ${spark.title} aloud`}
+                                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-umber hover:text-ink hover:bg-linen transition-colors"
+                              >
+                                {speakingSparkId === spark.id ? (
+                                  <Square className="w-3.5 h-3.5 fill-current text-clay" />
+                                ) : (
+                                  <Volume2 className="w-4 h-4" />
+                                )}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (speakingSparkId === spark.id) {
+                                  stopSpeaking();
+                                  setSpeakingSparkId(null);
+                                }
+                                onRemoveSavedSpark(spark.id);
+                              }}
+                              aria-label={`Remove ${spark.title} from Saved Sparks`}
+                              className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-umber hover:text-clay hover:bg-clay-soft/50 transition-colors"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Siri & Hands-Free Driving Brain Dump (Collapsible) */}
       <section
         id="siri-driving-setup"
         aria-labelledby="siri-driving-heading"
-        className="bg-paper border border-stone-border rounded-xl p-6 space-y-5"
+        className="bg-paper border border-stone-border rounded-xl overflow-hidden"
       >
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 id="siri-driving-heading" className="font-display text-xl font-semibold text-ink">
-              Siri &amp; Hands-Free Driving Brain Dump
-            </h2>
-            <p className="text-sm text-umber mt-0.5">
+        <button
+          type="button"
+          onClick={() => setSiriOpen((open) => !open)}
+          aria-expanded={siriOpen}
+          className="w-full min-h-[44px] px-6 py-4 flex items-center justify-between gap-4 text-left hover:bg-cream/60 transition-colors"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <Car className="w-5 h-5 text-sage shrink-0" />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 id="siri-driving-heading" className="font-display text-lg sm:text-xl font-semibold text-ink">
+                  Siri &amp; Hands-Free Driving Brain Dump
+                </h2>
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-mono font-medium bg-sage-soft text-sage-dark">
+                  Code: {nudgeSettings.siriCode}
+                </span>
+              </div>
+              <p className="text-xs text-umber mt-0.5 truncate">
+                iPhone Shortcuts setup, link code, copyable endpoints &amp; live driving simulator.
+              </p>
+            </div>
+          </div>
+          {siriOpen ? (
+            <ChevronUp className="w-5 h-5 text-umber shrink-0" />
+          ) : (
+            <ChevronDown className="w-5 h-5 text-umber shrink-0" />
+          )}
+        </button>
+
+        {siriOpen && (
+          <div className="px-6 pb-6 pt-3 border-t border-stone-border/80 space-y-5">
+            <p className="text-xs text-umber leading-relaxed">
               Connect iPhone Shortcuts so you can say “Hey Siri, Hearth Brain Dump” while driving—Hearth organizes your thoughts into mini-tasks and reads back a calm confirmation.
             </p>
-          </div>
-          <Car className="w-5 h-5 text-sage shrink-0 mt-0.5" />
-        </div>
 
-        {/* Link Code + Auto-Import */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-2 border-t border-stone-border/80">
+            {/* Link Code + Auto-Import */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <form onSubmit={handleSaveSiriCode} className="space-y-1.5">
             <label htmlFor="siri-link-code" className="block text-xs font-medium text-umber">
               Personal Siri Link Code
@@ -1045,71 +1468,119 @@ export function SettingsAndInsightsView({
             </div>
           )}
         </form>
+          </div>
+        )}
       </section>
 
-      {/* Break Reset Menu Editor */}
-      <section className="bg-paper border border-stone-border rounded-xl p-6 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <h2 className="font-display text-lg font-semibold text-ink">
-              Guided Break Menu
-            </h2>
-            <p className="text-xs text-umber">
-              Quick 3–5 minute restorative activities offered after Focus Timer sessions so breaks don’t turn into doomscrolling.
-            </p>
+      {/* Break Reset Menu Editor (Collapsible) */}
+      <section className="bg-paper border border-stone-border rounded-xl overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setBreakMenuOpen((open) => !open)}
+          aria-expanded={breakMenuOpen}
+          className="w-full min-h-[44px] px-6 py-4 flex items-center justify-between gap-4 text-left hover:bg-cream/60 transition-colors"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <Coffee className="w-5 h-5 text-ochre shrink-0" />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-display text-lg font-semibold text-ink">
+                  Guided Break Menu
+                </h2>
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-mono font-medium bg-ochre-soft text-ochre tabular-nums">
+                  {profile.breakMenu.length} ideas
+                </span>
+              </div>
+              <p className="text-xs text-umber mt-0.5 truncate">
+                Quick 3–5 minute restorative activities offered after Focus Timer sessions.
+              </p>
+            </div>
           </div>
-          <Coffee className="w-4.5 h-4.5 text-ochre shrink-0" />
-        </div>
+          {breakMenuOpen ? (
+            <ChevronUp className="w-5 h-5 text-umber shrink-0" />
+          ) : (
+            <ChevronDown className="w-5 h-5 text-umber shrink-0" />
+          )}
+        </button>
 
-        <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          {profile.breakMenu.map((item) => (
-            <li
-              key={item}
-              className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-cream border border-stone-border text-xs text-ink"
-            >
-              <span className="truncate">{item}</span>
-              {profile.breakMenu.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() => handleRemoveBreakItem(item)}
-                  aria-label={`Remove ${item}`}
-                  className="p-1 text-umber hover:text-clay shrink-0"
+        {breakMenuOpen && (
+          <div className="px-6 pb-6 pt-3 border-t border-stone-border/80 space-y-3">
+            <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {profile.breakMenu.map((item) => (
+                <li
+                  key={item}
+                  className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-cream border border-stone-border text-xs text-ink"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </li>
-          ))}
-        </ul>
+                  <span className="truncate">{item}</span>
+                  {profile.breakMenu.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveBreakItem(item)}
+                      aria-label={`Remove ${item}`}
+                      className="p-1 text-umber hover:text-clay shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
 
-        <form onSubmit={handleAddBreakItem} className="flex items-center gap-2 pt-1 max-w-lg">
-          <input
-            type="text"
-            value={newBreakItem}
-            onChange={(e) => setNewBreakItem(e.target.value)}
-            placeholder="Add a 3-min restorative break idea..."
-            className="flex-1 min-w-0 px-3 py-2 text-xs bg-cream border border-stone-border rounded-lg text-ink"
-          />
-          <button
-            type="submit"
-            disabled={!newBreakItem.trim()}
-            className="inline-flex items-center gap-1 px-3 py-2 rounded-lg text-xs font-semibold bg-ink text-paper hover:bg-ink/90 disabled:opacity-40 whitespace-nowrap"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Add</span>
-          </button>
-        </form>
+            <form onSubmit={handleAddBreakItem} className="flex items-center gap-2 pt-1 max-w-lg">
+              <input
+                type="text"
+                value={newBreakItem}
+                onChange={(e) => setNewBreakItem(e.target.value)}
+                placeholder="Add a 3-min restorative break idea..."
+                className="flex-1 min-w-0 px-3 py-2 text-xs bg-cream border border-stone-border rounded-lg text-ink"
+              />
+              <button
+                type="submit"
+                disabled={!newBreakItem.trim()}
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-lg text-xs font-semibold bg-ink text-paper hover:bg-ink/90 disabled:opacity-40 whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add</span>
+              </button>
+            </form>
+          </div>
+        )}
       </section>
 
-      {/* Cross-Device Sync Vault + Local Backup & Reset */}
-      <section className="bg-paper border border-stone-border rounded-xl p-6 space-y-5">
-        <div className="space-y-3">
-          <div className="flex items-center gap-2">
-            <Cloud className="w-4.5 h-4.5 text-sage" />
-            <h2 className="font-display text-lg font-semibold text-ink">
-              Cross-Device Sync Vault (Optional)
-            </h2>
+      {/* Cross-Device Sync Vault + Local Backup & Reset (Collapsible) */}
+      <section className="bg-paper border border-stone-border rounded-xl overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setSyncBackupOpen((open) => !open)}
+          aria-expanded={syncBackupOpen}
+          className="w-full min-h-[44px] px-6 py-4 flex items-center justify-between gap-4 text-left hover:bg-cream/60 transition-colors"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <Cloud className="w-5 h-5 text-sage shrink-0" />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-display text-lg font-semibold text-ink">
+                  Cross-Device Sync Vault &amp; Local Backup
+                </h2>
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-sage-soft text-sage-dark">
+                  {syncCode ? `Linked: ${syncCode}` : 'Local auto-save active'}
+                </span>
+              </div>
+              <p className="text-xs text-umber mt-0.5 truncate">
+                Optional encrypted sync, JSON export/restore &amp; workspace reset.
+              </p>
+            </div>
           </div>
+          {syncBackupOpen ? (
+            <ChevronUp className="w-5 h-5 text-umber shrink-0" />
+          ) : (
+            <ChevronDown className="w-5 h-5 text-umber shrink-0" />
+          )}
+        </button>
+
+        {syncBackupOpen && (
+          <div className="px-6 pb-6 pt-3 border-t border-stone-border/80 space-y-5">
+        <div className="space-y-3">
           <p className="text-xs text-umber">
             Capture on mobile, work on desktop—zero account needed. Add an optional passphrase to encrypt your snapshot client-side before syncing.
           </p>
@@ -1255,6 +1726,8 @@ export function SettingsAndInsightsView({
             </p>
           )}
         </div>
+          </div>
+        )}
       </section>
     </div>
   );

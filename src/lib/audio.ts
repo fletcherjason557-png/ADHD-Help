@@ -1,8 +1,71 @@
 import type { AmbientSound, ChimeStyle } from '../types';
 
-export type ChimeEvent = 'step' | 'task' | 'nudge' | 'halfway' | 'timerDone' | 'breakDone';
+export type ChimeEvent = 'step' | 'task' | 'nudge' | 'ping' | 'halfway' | 'timerDone' | 'breakDone';
 
 let sharedAudioCtx: AudioContext | null = null;
+let iosAudioUnlocked = false;
+
+interface WakeLockSentinelLike {
+  release: () => Promise<void>;
+  released?: boolean;
+}
+
+let activeWakeLock: WakeLockSentinelLike | null = null;
+
+export function installIosAudioUnlock(): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const unlock = () => {
+    if (iosAudioUnlocked) return;
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    try {
+      const buffer = ctx.createBuffer(1, 1, 22050);
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(ctx.destination);
+      source.start(0);
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
+      iosAudioUnlocked = true;
+    } catch {
+      // retry on next gesture
+    }
+  };
+  window.addEventListener('pointerdown', unlock, { passive: true });
+  window.addEventListener('touchstart', unlock, { passive: true });
+  window.addEventListener('keydown', unlock, { passive: true });
+  return () => {
+    window.removeEventListener('pointerdown', unlock);
+    window.removeEventListener('touchstart', unlock);
+    window.removeEventListener('keydown', unlock);
+  };
+}
+
+export async function acquireWakeLock(): Promise<void> {
+  if (typeof navigator === 'undefined') return;
+  const nav = navigator as unknown as {
+    wakeLock?: { request: (type: 'screen') => Promise<WakeLockSentinelLike> };
+  };
+  if (!nav.wakeLock || typeof nav.wakeLock.request !== 'function') return;
+  if (activeWakeLock && !activeWakeLock.released) return;
+  try {
+    activeWakeLock = await nav.wakeLock.request('screen');
+  } catch {
+    // Gracefully ignore when unsupported or denied in background
+  }
+}
+
+export async function releaseWakeLock(): Promise<void> {
+  if (!activeWakeLock) return;
+  const lock = activeWakeLock;
+  activeWakeLock = null;
+  try {
+    await lock.release();
+  } catch {
+    // ignore
+  }
+}
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -73,6 +136,11 @@ export function playSoftChime(style: ChimeStyle, event: ChimeEvent): void {
     case 'nudge': {
       playNote(ctx, 392.0, 0, baseDecay * 1.1, 'sine', vol * 0.75);
       playNote(ctx, 523.25, 0.16, baseDecay * 1.2, 'sine', vol * 0.7);
+      break;
+    }
+    case 'ping': {
+      playNote(ctx, 659.25, 0, 0.18, 'triangle', vol * 0.8);
+      playNote(ctx, 880.0, 0.11, 0.24, 'sine', vol * 0.75);
       break;
     }
     case 'halfway': {

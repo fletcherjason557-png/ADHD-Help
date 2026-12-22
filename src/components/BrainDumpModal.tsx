@@ -19,6 +19,7 @@ import type {
   TimeBlock,
 } from '../types';
 import { buildOfflineBrainDumpDrafts, makeId } from '../lib/store';
+import { fromDateTimeLocalInput, toDateTimeLocalInput } from '../lib/dates';
 
 interface BrainDumpModalProps {
   isOpen: boolean;
@@ -44,15 +45,14 @@ const EXAMPLE_DUMP =
 
 function pickSupportedAudioMime(): string {
   if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
-    return 'audio/webm';
+    return 'audio/mp4';
   }
-  const candidates = [
-    'audio/webm;codecs=opus',
-    'audio/webm',
-    'audio/mp4',
-    'audio/ogg;codecs=opus',
-    'audio/ogg',
-  ];
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  const isSafariOrIos =
+    /iPad|iPhone|iPod/.test(ua) || (/Safari/.test(ua) && !/Chrome|Chromium|Edg/.test(ua));
+  const candidates = isSafariOrIos
+    ? ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg']
+    : ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/ogg'];
   for (const candidate of candidates) {
     if (MediaRecorder.isTypeSupported(candidate)) {
       return candidate;
@@ -336,6 +336,9 @@ export function BrainDumpModal({
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (AudioCtx) {
         const audioCtx = new AudioCtx();
+        if (audioCtx.state === 'suspended') {
+          void audioCtx.resume().catch(() => {});
+        }
         audioCtxRef.current = audioCtx;
         const source = audioCtx.createMediaStreamSource(stream);
         const analyser = audioCtx.createAnalyser();
@@ -879,6 +882,15 @@ export function BrainDumpModal({
                             placeholder="Due note..."
                             aria-label="Due label"
                             className="w-28 px-2 py-1 text-[11px] bg-paper border border-stone-border rounded-md text-ink"
+                          />
+                          <input
+                            type="datetime-local"
+                            value={toDateTimeLocalInput(draft.dueAt)}
+                            onChange={(e) =>
+                              updateDraftField(draft.tempId, 'dueAt', fromDateTimeLocalInput(e.target.value))
+                            }
+                            aria-label="Complete by date and time"
+                            className="px-2 py-1 text-[11px] font-mono bg-paper border border-stone-border rounded-md text-ink"
                           />
                         </div>
 

@@ -4,12 +4,15 @@ import type {
   CalibrationSample,
   FocusState,
   RoutineTemplate,
+  ScienceFact,
   Task,
   TaskCategory,
   TimeBlock,
   UserProfile,
 } from '../types';
 
+import { inferOfflineDueAt, splitBrainDumpPhrases } from './brainDumpParser';
+import { advanceRecurringDueAt } from './dates';
 import { loadSyncMeta } from './sync';
 
 export const STORAGE_KEY = 'hearth_state_v2';
@@ -112,8 +115,7 @@ export const ROUTINE_TEMPLATES: RoutineTemplate[] = [
   },
 ];
 
-export function getTodayDateString(): string {
-  const now = new Date();
+export function getTodayDateString(now = new Date()): string {
   const y = now.getFullYear();
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
@@ -350,6 +352,104 @@ export function pickListProgressReminderCopy(params: {
   return { title, message, spokenResponse };
 }
 
+export function pickStayOnTaskPingCopy(params: {
+  taskTitle?: string;
+  stepLabel?: string;
+  minutesElapsed?: number;
+  rotationIndex: number;
+}): { title: string; message: string; spokenResponse: string } {
+  const { taskTitle, stepLabel, minutesElapsed = 0, rotationIndex } = params;
+  const elapsedPart = minutesElapsed > 0 ? `${minutesElapsed}m in · ` : '';
+
+  const variants = taskTitle
+    ? [
+        {
+          title: `${elapsedPart}Stay-on-task check`,
+          message: stepLabel
+            ? `Still on "${stepLabel}" (${taskTitle})? Keep going for one more short burst.`
+            : `Eyes back on "${taskTitle}"—you’re doing great.`,
+          spokenResponse: stepLabel
+            ? `Quick stay-on-task check. Keep going on ${stepLabel}.`
+            : `Quick check-in. Stay with ${taskTitle}.`,
+        },
+        {
+          title: `${elapsedPart}Quick anchor ping`,
+          message: stepLabel
+            ? `Did your mind drift from "${stepLabel}"? Totally fine—slide right back to it.`
+            : `Gentle tap: bring attention back to "${taskTitle}".`,
+          spokenResponse: stepLabel
+            ? `Anchor ping. Gently slide back to ${stepLabel}.`
+            : `Anchor ping. Back to ${taskTitle}.`,
+        },
+        {
+          title: `${elapsedPart}Momentum check`,
+          message: stepLabel
+            ? `Stay with "${stepLabel}"—finish it to unlock 3 sharp History, Philosophy & Science sparks!`
+            : `One steady nudge to stick with "${taskTitle}" a little longer.`,
+          spokenResponse: stepLabel
+            ? `Momentum check. Finish ${stepLabel} to unlock your 3 reward sparks.`
+            : `Stay with ${taskTitle} for a couple more minutes.`,
+        },
+      ]
+    : [
+        {
+          title: 'Stay-on-task check',
+          message: 'Quick posture & focus check—are you still doing what matters most right now?',
+          spokenResponse: 'Quick focus check. Still on what matters right now?',
+        },
+      ];
+
+  return variants[Math.abs(rotationIndex) % variants.length];
+}
+
+export function pickRestartTaskCopy(params: {
+  taskTitle: string;
+  stepLabel?: string;
+  completedSteps: number;
+  totalSteps: number;
+  isPausedTimer: boolean;
+  rotationIndex: number;
+}): { title: string; message: string; spokenResponse: string } {
+  const { taskTitle, stepLabel, completedSteps, totalSteps, isPausedTimer, rotationIndex } = params;
+  const progress =
+    completedSteps > 0 ? `You already finished ${completedSteps}/${totalSteps} steps. ` : '';
+
+  if (isPausedTimer) {
+    return {
+      title: 'Ready to restart your timer?',
+      message: stepLabel
+        ? `Your focus timer has been paused on "${stepLabel}" (${taskTitle}). ${progress}Tap Restart 2m Now to roll again.`
+        : `Your focus timer is paused on "${taskTitle}". ${progress}A tiny 2-minute restart breaks the pause.`,
+      spokenResponse: stepLabel
+        ? `Your timer is paused on ${stepLabel}. Ready for a quick 2-minute restart?`
+        : `Your timer is paused on ${taskTitle}. Ready to restart?`,
+    };
+  }
+
+  const variants = [
+    {
+      title: 'Pick this task back up?',
+      message: stepLabel
+        ? `"${taskTitle}" is half-way waiting. ${progress}Restart on just "${stepLabel}" for 2 minutes.`
+        : `Want to restart "${taskTitle}"? ${progress}Just touch the next small move.`,
+      spokenResponse: stepLabel
+        ? `Ready to restart ${taskTitle}? Try 2 minutes on ${stepLabel}.`
+        : `Ready to pick ${taskTitle} back up?`,
+    },
+    {
+      title: 'Gentle restart nudge',
+      message: stepLabel
+        ? `No need to finish "${taskTitle}" right now—just restart "${stepLabel}" for 2 messy minutes.`
+        : `Returning to "${taskTitle}" takes less effort than starting fresh. ${progress}Ready?`,
+      spokenResponse: stepLabel
+        ? `Gentle restart nudge. Try 2 minutes on ${stepLabel}.`
+        : `Gentle restart nudge for ${taskTitle}.`,
+    },
+  ];
+
+  return variants[Math.abs(rotationIndex) % variants.length];
+}
+
 /**
  * Local offline heuristic organizer for Brain Dump when AI API is unavailable or rate-limited.
  */
@@ -358,12 +458,7 @@ export function buildOfflineBrainDumpDrafts(
   activeDailyCount: number,
   dailyCap: number
 ): BrainDumpDraftTask[] {
-  const chunks = rawText
-    .split(/\n+|(?<=[.!?])\s+|;\s*|\b(?:and also|also need to|plus I need to)\b/i)
-    .map((c) => c.replace(/^[-*•\d.)\s]+/, '').trim())
-    .map((c) => c.replace(/^(i need to|need to|have to|gotta|must|should|remember to)\s+/i, '').trim())
-    .filter((c) => c.length >= 3)
-    .slice(0, 6);
+  const chunks = splitBrainDumpPhrases(rawText, 6);
 
   const items = chunks.length > 0 ? chunks : [rawText.trim().slice(0, 120)];
   let openDaily = Math.max(0, dailyCap - activeDailyCount);
@@ -387,6 +482,7 @@ export function buildOfflineBrainDumpDrafts(
 
     const dueMatch = phrase.match(/\b(today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|by \d{1,2}(?::\d{2})?\s?(?:am|pm)?)\b/i);
     const dueLabel = dueMatch ? dueMatch[0] : '';
+    const dueAt = inferOfflineDueAt(phrase);
 
     const timeBlock: TimeBlock = /\b(morning|breakfast|\d{1,2}(?::\d{2})?\s?am)\b/.test(lower)
       ? 'morning'
@@ -419,6 +515,7 @@ export function buildOfflineBrainDumpDrafts(
       energyLevel,
       recurrence: 'none',
       dueLabel,
+      dueAt,
       timeBlock,
       microSteps,
     };
@@ -529,6 +626,7 @@ export function createInitialState(includeSamples = false): AppState {
       breakMenu: [...DEFAULT_BREAK_MENU],
       todayLog: [],
       calibrationSamples: [],
+      savedSparks: [],
     },
     nudgeSettings: {
       enabled: true,
@@ -549,6 +647,12 @@ export function createInitialState(includeSamples = false): AppState {
       siriCode: defaultSiriCode,
       siriAutoImport: true,
       scienceFactRewardsEnabled: true,
+      colorTheme: 'cobalt',
+      stayOnTaskEnabled: true,
+      stayOnTaskIntervalMinutes: 5,
+      restartReminderEnabled: true,
+      restartReminderMinutes: 10,
+      rewardTopicMode: 'balanced',
     },
     tasks: includeSamples ? createSampleTasks() : [],
   };
@@ -568,6 +672,7 @@ export function createDefaultFocusState(): FocusState {
     halfwayChimePlayed: false,
     isZenMode: false,
     awaitingCheckIn: false,
+    quietSprint: false,
   };
 }
 
@@ -625,7 +730,7 @@ function shouldResetRecurringTask(task: Task, todayDate: Date): boolean {
   if (task.status !== 'completed' || !task.completedAt) return false;
 
   const completedDay = task.completedAt.slice(0, 10);
-  const todayStr = getTodayDateString();
+  const todayStr = getTodayDateString(todayDate);
   if (completedDay >= todayStr) return false;
 
   const dayOfWeek = todayDate.getDay();
@@ -640,9 +745,8 @@ function shouldResetRecurringTask(task: Task, todayDate: Date): boolean {
   return false;
 }
 
-export function rolloverStateForToday(state: AppState): AppState {
-  const today = getTodayDateString();
-  const nowDate = new Date();
+export function rolloverStateForToday(state: AppState, nowDate = new Date()): AppState {
+  const today = getTodayDateString(nowDate);
   const nowIso = nowDate.toISOString();
 
   let changed = false;
@@ -668,6 +772,7 @@ export function rolloverStateForToday(state: AppState): AppState {
       status: 'active' as const,
       completedAt: undefined,
       lastTouchedAt: nowIso,
+      dueAt: t.dueAt ? advanceRecurringDueAt(t.dueAt, t.recurrence ?? 'none', nowDate) : undefined,
       microSteps: t.microSteps.map((s) => ({ ...s, done: false })),
     };
   });
@@ -712,6 +817,33 @@ export function normalizeAppState(rawInput: unknown): AppState {
 
   const rawLog = Array.isArray(rawProfile.todayLog) ? rawProfile.todayLog : [];
 
+  const rawSavedSparks = Array.isArray(rawProfile.savedSparks) ? rawProfile.savedSparks : [];
+  const seenSparkIds = new Set<string>();
+  const savedSparks: ScienceFact[] = [];
+  for (const item of rawSavedSparks) {
+    if (!item || typeof item !== 'object') continue;
+    const s = item as Record<string, unknown>;
+    const id = typeof s.id === 'string' ? s.id.trim() : '';
+    const fact = typeof s.fact === 'string' ? s.fact.trim() : '';
+    const title = typeof s.title === 'string' ? s.title.trim() : '';
+    if (!id || !fact || !title || seenSparkIds.has(id)) continue;
+    seenSparkIds.add(id);
+    const category =
+      s.category === 'History' || s.category === 'Philosophy' || s.category === 'Science'
+        ? s.category
+        : 'Science';
+    savedSparks.push({
+      id,
+      year: typeof s.year === 'string' && s.year.trim() ? s.year.trim() : category,
+      field: typeof s.field === 'string' && s.field.trim() ? s.field.trim() : category,
+      category,
+      title,
+      fact,
+      source: s.source === 'ai' ? 'ai' : 'curated',
+    });
+    if (savedSparks.length >= 200) break;
+  }
+
   const tasks: Task[] = rawTasks
     ? rawTasks.map((item: Record<string, unknown>) => ({
         id: String(item.id ?? makeId('task')),
@@ -746,6 +878,10 @@ export function normalizeAppState(rawInput: unknown): AppState {
             ? item.recurrence
             : 'none',
         dueLabel: typeof item.dueLabel === 'string' ? item.dueLabel : undefined,
+        dueAt:
+          typeof item.dueAt === 'string' && !Number.isNaN(new Date(item.dueAt).getTime())
+            ? item.dueAt
+            : undefined,
         timeBlock:
           item.timeBlock === 'morning' ||
           item.timeBlock === 'afternoon' ||
@@ -815,6 +951,7 @@ export function normalizeAppState(rawInput: unknown): AppState {
       actualMinutes: Number(c.actualMinutes) || 5,
       at: typeof c.at === 'string' ? c.at : new Date().toISOString(),
     })),
+    savedSparks,
   };
 
   const mergedNudge = {
@@ -826,6 +963,28 @@ export function normalizeAppState(rawInput: unknown): AppState {
     ? Math.max(5, Math.min(480, Math.round(rawFreq)))
     : fallback.nudgeSettings.listReminderFrequencyMinutes;
   const cleanedSiriCode = sanitizeLinkCode(String(mergedNudge.siriCode || ''));
+
+  const rawStay = Number(mergedNudge.stayOnTaskIntervalMinutes);
+  const clampedStay = Number.isFinite(rawStay)
+    ? Math.max(1, Math.min(60, Math.round(rawStay)))
+    : fallback.nudgeSettings.stayOnTaskIntervalMinutes;
+  const rawRestart = Number(mergedNudge.restartReminderMinutes);
+  const clampedRestart = Number.isFinite(rawRestart)
+    ? Math.max(2, Math.min(60, Math.round(rawRestart)))
+    : fallback.nudgeSettings.restartReminderMinutes;
+  const colorTheme =
+    rawNudge.colorTheme === 'cobalt' ||
+    rawNudge.colorTheme === 'midnight' ||
+    rawNudge.colorTheme === 'emerald'
+      ? rawNudge.colorTheme
+      : fallback.nudgeSettings.colorTheme;
+  const rewardTopicMode =
+    rawNudge.rewardTopicMode === 'balanced' ||
+    rawNudge.rewardTopicMode === 'science' ||
+    rawNudge.rewardTopicMode === 'history' ||
+    rawNudge.rewardTopicMode === 'philosophy'
+      ? rawNudge.rewardTopicMode
+      : fallback.nudgeSettings.rewardTopicMode;
 
   const normalized: AppState = {
     profile,
@@ -854,6 +1013,18 @@ export function normalizeAppState(rawInput: unknown): AppState {
         typeof rawNudge.scienceFactRewardsEnabled === 'boolean'
           ? rawNudge.scienceFactRewardsEnabled
           : fallback.nudgeSettings.scienceFactRewardsEnabled,
+      colorTheme,
+      stayOnTaskEnabled:
+        typeof rawNudge.stayOnTaskEnabled === 'boolean'
+          ? rawNudge.stayOnTaskEnabled
+          : fallback.nudgeSettings.stayOnTaskEnabled,
+      stayOnTaskIntervalMinutes: clampedStay,
+      restartReminderEnabled:
+        typeof rawNudge.restartReminderEnabled === 'boolean'
+          ? rawNudge.restartReminderEnabled
+          : fallback.nudgeSettings.restartReminderEnabled,
+      restartReminderMinutes: clampedRestart,
+      rewardTopicMode,
     },
   };
 

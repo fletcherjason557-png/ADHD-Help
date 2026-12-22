@@ -16,6 +16,12 @@ export type StuckReason = 'too_big' | 'unclear' | 'dreading' | 'boring';
 
 export type ViewTab = 'today' | 'projects' | 'tasks' | 'focus' | 'settings';
 
+export type ColorTheme = 'cobalt' | 'midnight' | 'emerald';
+
+export type RewardTopicMode = 'balanced' | 'science' | 'history' | 'philosophy';
+
+export type RewardCategory = 'History' | 'Philosophy' | 'Science';
+
 export interface MicroStep {
   id: string;
   label: string;
@@ -40,6 +46,7 @@ export interface Task {
   energyLevel?: EnergyLevel;
   recurrence?: RecurrenceRule;
   dueLabel?: string;
+  dueAt?: string;
   timeBlock?: TimeBlock;
   actualMinutesSpent?: number;
 }
@@ -77,6 +84,7 @@ export interface UserProfile {
   breakMenu: string[];
   todayLog: TodayLogEntry[];
   calibrationSamples: CalibrationSample[];
+  savedSparks: ScienceFact[];
 }
 
 export type ScienceFactField =
@@ -92,7 +100,8 @@ export type ScienceFactField =
 export interface ScienceFact {
   id: string;
   year: string;
-  field: ScienceFactField;
+  field: string;
+  category?: RewardCategory;
   title: string;
   fact: string;
   source?: 'curated' | 'ai';
@@ -120,6 +129,7 @@ export interface SiriInboxItem {
     category: TaskCategory;
     energyLevel: EnergyLevel;
     dueLabel: string;
+    dueAt?: string;
     timeBlock: TimeBlock;
     recurrence: RecurrenceRule;
     estimatedMinutes: number;
@@ -146,6 +156,12 @@ export interface NudgeSettings {
   siriCode: string;
   siriAutoImport: boolean;
   scienceFactRewardsEnabled: boolean;
+  colorTheme: ColorTheme;
+  stayOnTaskEnabled: boolean;
+  stayOnTaskIntervalMinutes: number;
+  restartReminderEnabled: boolean;
+  restartReminderMinutes: number;
+  rewardTopicMode: RewardTopicMode;
 }
 
 export interface UndoAction {
@@ -161,7 +177,7 @@ export interface UndoAction {
 
 export interface ActiveNudge {
   id: string;
-  kind: 'checkin' | 'idle' | 'done' | 'info' | 'list-reminder';
+  kind: 'checkin' | 'idle' | 'done' | 'info' | 'list-reminder' | 'stay-on-task' | 'restart';
   title: string;
   message: string;
   taskId?: string;
@@ -192,6 +208,7 @@ export interface FocusState {
   activeBreakActivity?: string;
   awaitingCheckIn?: boolean;
   lastCompletedMinutes?: number;
+  quietSprint?: boolean;
 }
 
 export interface BrainDumpDraftTask {
@@ -204,6 +221,7 @@ export interface BrainDumpDraftTask {
   energyLevel: EnergyLevel;
   recurrence: RecurrenceRule;
   dueLabel: string;
+  dueAt?: string;
   timeBlock: TimeBlock;
   microSteps: { id: string; label: string; minutes: number }[];
 }

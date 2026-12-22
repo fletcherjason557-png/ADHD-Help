@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { inferOfflineDueAt, splitBrainDumpPhrases } from './src/lib/brainDumpParser';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -100,6 +101,7 @@ interface NormalizedDumpTask {
   category: 'daily' | 'project' | 'later';
   energyLevel: 'low' | 'steady' | 'high';
   dueLabel: string;
+  dueAt?: string;
   timeBlock: 'anytime' | 'morning' | 'afternoon' | 'evening';
   recurrence: 'none' | 'daily' | 'weekdays' | 'weekly';
   estimatedMinutes: number;
@@ -162,12 +164,7 @@ function buildServerFallbackBrainDump(
   dailyCap = 3,
   activeDailyCount = 0
 ): { encouragement: string; tasks: NormalizedDumpTask[] } {
-  const chunks = dumpText
-    .split(/\n+|(?<=[.!?])\s+|;\s*|\b(?:and also|also need to|plus I need to)\b/i)
-    .map((c) => c.replace(/^[-*•\d.)\s]+/, '').trim())
-    .map((c) => c.replace(/^(i need to|need to|have to|gotta|must|should|remember to)\s+/i, '').trim())
-    .filter((c) => c.length >= 3)
-    .slice(0, 6);
+  const chunks = splitBrainDumpPhrases(dumpText, 6);
 
   const items = chunks.length > 0 ? chunks : [dumpText.trim().slice(0, 120)];
   let openDaily = Math.max(0, dailyCap - activeDailyCount);
@@ -193,6 +190,7 @@ function buildServerFallbackBrainDump(
       /\b(today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|by \d{1,2}(?::\d{2})?\s?(?:am|pm)?)\b/i
     );
     const dueLabel = dueMatch ? dueMatch[0] : '';
+    const dueAt = inferOfflineDueAt(phrase);
 
     const timeBlock: 'anytime' | 'morning' | 'afternoon' | 'evening' =
       /\b(morning|breakfast|\d{1,2}(?::\d{2})?\s?am)\b/.test(lower)
@@ -226,6 +224,7 @@ function buildServerFallbackBrainDump(
       category,
       energyLevel,
       dueLabel,
+      dueAt,
       timeBlock,
       recurrence: 'none',
       estimatedMinutes: microSteps.reduce((sum, s) => sum + s.minutes, 0),
@@ -753,7 +752,7 @@ async function createServer() {
   });
 
   // ============================================================================
-  // AI History of Science Facts Reward Generator
+  // AI Short & Sharp History, Philosophy & Science Rewards Generator
   // ============================================================================
   app.post('/api/ai/science-facts', async (req, res) => {
     const excludeTitles = Array.isArray(req.body?.excludeTitles)
@@ -761,14 +760,25 @@ async function createServer() {
       : [];
     const completedStep =
       typeof req.body?.completedStep === 'string' ? req.body.completedStep.trim().slice(0, 120) : '';
+    const rawMode = typeof req.body?.topicMode === 'string' ? req.body.topicMode.trim().toLowerCase() : 'balanced';
+    const topicMode =
+      rawMode === 'science' || rawMode === 'history' || rawMode === 'philosophy' ? rawMode : 'balanced';
 
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
-        error: 'Gemini API key is not configured. Using curated History of Science facts deck.',
+        error: 'Gemini API key is not configured. Using curated History, Philosophy & Science deck.',
       });
       return;
     }
+
+    const modeInstruction: Record<string, string> = {
+      balanced:
+        'Return EXACTLY 1 sharp Historical fact, 1 sharp Philosophical statement/idea, and 1 sharp Scientific fact (in that order).',
+      history: 'Return EXACTLY 3 sharp, punchy Historical facts from different eras or regions.',
+      philosophy: 'Return EXACTLY 3 sharp, punchy Philosophical ideas or core maxims from different thinkers.',
+      science: 'Return EXACTLY 3 sharp, punchy Scientific milestones from different disciplines.',
+    };
 
     try {
       const avoidLine =
@@ -776,17 +786,17 @@ async function createServer() {
           ? `\nAvoid repeating these titles or topics: ${excludeTitles.join(', ')}.`
           : '';
       const stepLine = completedStep
-        ? `\nThe user just completed this mini-task: "${completedStep}".`
+        ? `\nThe user just completed: "${completedStep}".`
         : '';
 
       const response = await withRetry(() =>
         ai.models.generateContent({
           model: MODEL_NAME,
-          contents: `Share exactly 3 fascinating, historically accurate History of Science facts from 3 different scientific disciplines as a small reward.${stepLine}${avoidLine}`,
+          contents: `${modeInstruction[topicMode]} Make each item short, crisp, memorable, and strictly 1 sentence (max ~28 words).${stepLine}${avoidLine}`,
           config: {
             thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             systemInstruction:
-              'You are a knowledgeable, engaging science historian. Return exactly 3 accurate, verified History of Science milestones from 3 distinct fields chosen from: Physics, Astronomy, Biology, Chemistry, Medicine, Computing, Earth & Space, Mathematics. Keep each fact concise (1 to 2 crisp sentences, engaging, free of myths or exaggerations).',
+              'You are a razor-sharp historian, philosopher, and science writer crafting bite-sized dopamine-friendly task rewards. Every item MUST be accurate, punchy, and 1 short sentence (max ~28 words). Set category strictly to "History", "Philosophy", or "Science".',
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
@@ -796,16 +806,19 @@ async function createServer() {
                   items: {
                     type: Type.OBJECT,
                     properties: {
-                      year: { type: Type.STRING, description: 'Year or approximate date, e.g., "1898" or "c. 240 BCE".' },
+                      category: {
+                        type: Type.STRING,
+                        description: 'Must be exactly one of: History, Philosophy, Science',
+                      },
+                      year: { type: Type.STRING, description: 'Year or approximate date, e.g., "1898" or "c. 170 CE".' },
                       field: {
                         type: Type.STRING,
-                        description:
-                          'Must be one of: Physics, Astronomy, Biology, Chemistry, Medicine, Computing, Earth & Space, Mathematics',
+                        description: 'Specific sub-field, e.g., "Stoicism", "British History", "Physics", "Astronomy".',
                       },
-                      title: { type: Type.STRING, description: 'Short engaging headline (3-8 words).' },
-                      fact: { type: Type.STRING, description: '1-2 clear, accurate sentences.' },
+                      title: { type: Type.STRING, description: 'Short punchy headline (2-6 words).' },
+                      fact: { type: Type.STRING, description: 'One crisp, sharp sentence (max ~28 words).' },
                     },
-                    required: ['year', 'field', 'title', 'fact'],
+                    required: ['category', 'year', 'field', 'title', 'fact'],
                   },
                 },
               },
@@ -822,31 +835,34 @@ async function createServer() {
       }
 
       const parsed = JSON.parse(rawText);
-      const validFields = new Set([
-        'Physics',
-        'Astronomy',
-        'Biology',
-        'Chemistry',
-        'Medicine',
-        'Computing',
-        'Earth & Space',
-        'Mathematics',
-      ]);
+      const validCategories = new Set(['History', 'Philosophy', 'Science']);
+      const fallbackCat =
+        topicMode === 'history' ? 'History' : topicMode === 'philosophy' ? 'Philosophy' : 'Science';
 
       const facts = Array.isArray(parsed.facts)
         ? parsed.facts
             .slice(0, 3)
-            .map((f: Record<string, unknown>) => ({
-              year: String(f.year ?? 'History').trim(),
-              field: validFields.has(String(f.field ?? '')) ? String(f.field) : 'Physics',
-              title: String(f.title ?? 'Scientific Discovery').trim(),
-              fact: String(f.fact ?? '').trim(),
-            }))
+            .map((f: Record<string, unknown>, idx: number) => {
+              const rawCat = String(f.category ?? '').trim();
+              const balancedCat = idx === 0 ? 'History' : idx === 1 ? 'Philosophy' : 'Science';
+              const category = validCategories.has(rawCat)
+                ? rawCat
+                : topicMode === 'balanced'
+                ? balancedCat
+                : fallbackCat;
+              return {
+                category,
+                year: String(f.year ?? category).trim(),
+                field: String(f.field ?? category).trim() || category,
+                title: String(f.title ?? 'Sharp Spark').trim(),
+                fact: String(f.fact ?? '').trim(),
+              };
+            })
             .filter((f: { fact: string }) => f.fact.length > 0)
         : [];
 
       if (facts.length < 3) {
-        res.status(502).json({ error: 'AI returned fewer than 3 facts.' });
+        res.status(502).json({ error: 'AI returned fewer than 3 reward sparks.' });
         return;
       }
 

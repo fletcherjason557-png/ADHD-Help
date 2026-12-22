@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import {
   ArrowRight,
   BatteryLow,
+  CalendarClock,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -35,6 +36,8 @@ import {
   getTimeBlockRank,
   getTodayDateString,
 } from '../lib/store';
+import { formatDueBadge, getDeadlineUrgencyScore } from '../lib/dates';
+import { useMinuteNow } from '../lib/useMinuteNow';
 import { ProjectPanel } from './ProjectPanel';
 import { TaskCard } from './TaskCard';
 import { StuckRescuePopover } from './StuckRescuePopover';
@@ -64,7 +67,7 @@ interface TodayViewProps {
   onAddStep: (taskId: string, label: string, minutes: number) => void;
   onUpdateTask: (
     taskId: string,
-    patch: Partial<Pick<Task, 'title' | 'notes' | 'dueLabel' | 'recurrence' | 'energyLevel' | 'timeBlock'>>
+    patch: Partial<Pick<Task, 'title' | 'notes' | 'dueLabel' | 'dueAt' | 'recurrence' | 'energyLevel' | 'timeBlock'>>
   ) => void;
   onUpdateStep: (taskId: string, stepId: string, label: string, minutes: number) => void;
   onDeleteStep: (taskId: string, stepId: string) => void;
@@ -124,10 +127,11 @@ export function TodayView({
   const [doneTodayExpanded, setDoneTodayExpanded] = useState(false);
   const [windDownBannerDismissed, setWindDownBannerDismissed] = useState(false);
 
+  const nowMs = useMinuteNow();
   const oneThingMode = profile.oneThingMode;
   const currentTimeBlock = getCurrentTimeBlock();
   const todayStr = getTodayDateString();
-  const isEveningHour = new Date().getHours() >= 18;
+  const isEveningHour = new Date(nowMs).getHours() >= 18;
   const showEveningBanner =
     isEveningHour &&
     !windDownBannerDismissed &&
@@ -160,10 +164,15 @@ export function TodayView({
     setWelcomeThought('');
   };
 
-  // Sort daily priorities by current time-of-day relevance (and low energy when in Low Fog)
+  // Sort daily priorities by deadline urgency first, then energy / time-of-day relevance
   const visibleDailyTasks = useMemo(() => {
     const capped = dailyTasks.slice(0, dailyCap);
     return [...capped].sort((a, b) => {
+      const urgA = getDeadlineUrgencyScore(a, nowMs);
+      const urgB = getDeadlineUrgencyScore(b, nowMs);
+      if (urgA !== urgB && (urgA <= 1 || urgB <= 1)) {
+        return urgA - urgB;
+      }
       if (profile.currentEnergy === 'low') {
         const aLow = a.energyLevel === 'low' ? 0 : 1;
         const bLow = b.energyLevel === 'low' ? 0 : 1;
@@ -171,7 +180,7 @@ export function TodayView({
       }
       return getTimeBlockRank(a.timeBlock, currentTimeBlock) - getTimeBlockRank(b.timeBlock, currentTimeBlock);
     });
-  }, [dailyTasks, dailyCap, profile.currentEnergy, currentTimeBlock]);
+  }, [dailyTasks, dailyCap, profile.currentEnergy, currentTimeBlock, nowMs]);
 
   // Daily Time Budget (macro-time visibility)
   const plannedMinutesToday = useMemo(() => {
@@ -484,6 +493,24 @@ export function TodayView({
                 <p className="text-sm font-mono tabular-nums text-umber">
                   Estimated {currentOneThing.step.minutes} min
                 </p>
+                {(() => {
+                  const due = formatDueBadge(currentOneThing.task.dueAt, currentOneThing.task.dueLabel, nowMs);
+                  if (!due) return null;
+                  return (
+                    <span
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold ${
+                        due.urgency === 'overdue'
+                          ? 'bg-clay text-white'
+                          : due.urgency === 'soon'
+                          ? 'bg-ochre-soft text-ochre border border-ochre/30'
+                          : 'bg-sage-soft text-sage-dark'
+                      }`}
+                    >
+                      <CalendarClock className="w-3.5 h-3.5" />
+                      {due.text}
+                    </span>
+                  );
+                })()}
               </div>
 
               <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
