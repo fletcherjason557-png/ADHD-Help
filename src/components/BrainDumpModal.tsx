@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Car,
   Check,
   Loader2,
   Mic,
@@ -22,6 +23,12 @@ import { buildOfflineBrainDumpDrafts, makeId } from '../lib/store';
 interface BrainDumpModalProps {
   isOpen: boolean;
   autoStartVoice?: boolean;
+  initialText?: string;
+  autoAnalyzeOnOpen?: boolean;
+  autoOrganizeVoiceDefault?: boolean;
+  initialDrafts?: BrainDumpDraftTask[];
+  initialEncouragement?: string | null;
+  onOpenSiriSetup?: () => void;
   activeDailyCount: number;
   dailyCap: number;
   onClose: () => void;
@@ -76,6 +83,12 @@ function formatRecordingDuration(seconds: number): string {
 export function BrainDumpModal({
   isOpen,
   autoStartVoice = false,
+  initialText = '',
+  autoAnalyzeOnOpen = false,
+  autoOrganizeVoiceDefault = false,
+  initialDrafts,
+  initialEncouragement = null,
+  onOpenSiriSetup,
   activeDailyCount,
   dailyCap,
   onClose,
@@ -109,6 +122,7 @@ export function BrainDumpModal({
   const audioCtxRef = useRef<AudioContext | null>(null);
   const animFrameRef = useRef<number | null>(null);
   const autoVoiceTriggeredRef = useRef(false);
+  const openInitAppliedRef = useRef(false);
   const dumpTextRef = useRef(dumpText);
   dumpTextRef.current = dumpText;
 
@@ -366,14 +380,53 @@ export function BrainDumpModal({
   }, []);
 
   useEffect(() => {
-    if (isOpen && autoStartVoice && !autoVoiceTriggeredRef.current && drafts.length === 0) {
+    if (!isOpen) {
+      openInitAppliedRef.current = false;
+      autoVoiceTriggeredRef.current = false;
+      return;
+    }
+
+    if (!openInitAppliedRef.current) {
+      openInitAppliedRef.current = true;
+      if (autoOrganizeVoiceDefault) {
+        setAutoOrganizeVoice(true);
+      }
+      if (initialDrafts && initialDrafts.length > 0) {
+        setDrafts(initialDrafts);
+        setEncouragement(initialEncouragement);
+        setError(null);
+      } else if (initialText.trim()) {
+        const cleaned = initialText.trim();
+        setDumpText(cleaned);
+        setError(null);
+        setVoiceNote(null);
+        if (autoAnalyzeOnOpen) {
+          void runAnalyzeWithText(cleaned);
+        }
+      }
+    }
+
+    if (
+      autoStartVoice &&
+      !autoVoiceTriggeredRef.current &&
+      (!initialDrafts || initialDrafts.length === 0) &&
+      drafts.length === 0
+    ) {
       autoVoiceTriggeredRef.current = true;
       void handleStartRecording();
     }
-    if (!isOpen) {
-      autoVoiceTriggeredRef.current = false;
-    }
-  }, [isOpen, autoStartVoice, drafts.length, handleStartRecording]);
+  }, [
+    isOpen,
+    autoStartVoice,
+    autoOrganizeVoiceDefault,
+    autoAnalyzeOnOpen,
+    initialText,
+    initialDrafts,
+    initialEncouragement,
+    drafts.length,
+    handleStartRecording,
+    runAnalyzeWithText,
+  ]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -498,17 +551,34 @@ export function BrainDumpModal({
               Type or speak messy thoughts—get calm priorities, energy tags, due times, and tiny 2–10m steps.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              if (isRecording) cancelVoiceRecording();
-              onClose();
-            }}
-            aria-label="Close Brain Dump"
-            className="p-2 -mr-2 rounded-lg text-umber hover:text-ink hover:bg-linen transition-colors"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {onOpenSiriSetup && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (isRecording) cancelVoiceRecording();
+                  onClose();
+                  onOpenSiriSetup();
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-stone-strong text-ink hover:bg-linen transition-colors whitespace-nowrap"
+              >
+                <Car className="w-3.5 h-3.5 text-sage" />
+                <span className="hidden sm:inline">Hey Siri / Driving</span>
+                <span className="sm:hidden">Siri</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                if (isRecording) cancelVoiceRecording();
+                onClose();
+              }}
+              aria-label="Close Brain Dump"
+              className="p-2 -mr-2 rounded-lg text-umber hover:text-ink hover:bg-linen transition-colors"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Scrollable Body */}

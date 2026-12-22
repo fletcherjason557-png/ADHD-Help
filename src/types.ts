@@ -79,6 +79,54 @@ export interface UserProfile {
   calibrationSamples: CalibrationSample[];
 }
 
+export type ScienceFactField =
+  | 'Physics'
+  | 'Astronomy'
+  | 'Biology'
+  | 'Chemistry'
+  | 'Medicine'
+  | 'Computing'
+  | 'Earth & Space'
+  | 'Mathematics';
+
+export interface ScienceFact {
+  id: string;
+  year: string;
+  field: ScienceFactField;
+  title: string;
+  fact: string;
+  source?: 'curated' | 'ai';
+}
+
+export interface ScienceRewardState {
+  id: string;
+  stepLabel: string;
+  taskTitle: string;
+  completedWholeTask: boolean;
+  facts: ScienceFact[];
+  undoAction?: UndoAction;
+}
+
+export interface SiriInboxItem {
+  id: string;
+  createdAt: string;
+  rawText: string;
+  encouragement: string;
+  spokenResponse: string;
+  usedFallback: boolean;
+  tasks: Array<{
+    title: string;
+    notes: string;
+    category: TaskCategory;
+    energyLevel: EnergyLevel;
+    dueLabel: string;
+    timeBlock: TimeBlock;
+    recurrence: RecurrenceRule;
+    estimatedMinutes: number;
+    microSteps: { label: string; minutes: number }[];
+  }>;
+}
+
 export interface NudgeSettings {
   enabled: boolean;
   checkInIntervalMinutes: number;
@@ -91,6 +139,13 @@ export interface NudgeSettings {
   quietEndHour: number;
   ambientSound: AmbientSound;
   ambientVolume: number;
+  listReminderEnabled: boolean;
+  listReminderFrequencyMinutes: number;
+  listReminderOnlyWhenTasksRemain: boolean;
+  speakReminders: boolean;
+  siriCode: string;
+  siriAutoImport: boolean;
+  scienceFactRewardsEnabled: boolean;
 }
 
 export interface UndoAction {
@@ -106,7 +161,7 @@ export interface UndoAction {
 
 export interface ActiveNudge {
   id: string;
-  kind: 'checkin' | 'idle' | 'done' | 'info';
+  kind: 'checkin' | 'idle' | 'done' | 'info' | 'list-reminder';
   title: string;
   message: string;
   taskId?: string;

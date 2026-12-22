@@ -10,9 +10,50 @@ import type {
   UserProfile,
 } from '../types';
 
+import { loadSyncMeta } from './sync';
+
 export const STORAGE_KEY = 'hearth_state_v2';
 export const FOCUS_STORAGE_KEY = 'hearth_focus_v1';
+export const LAST_LIST_REMINDER_KEY = 'hearth_last_list_reminder_at_v1';
 const LEGACY_STORAGE_KEY = 'hearthquest_state_v1';
+
+export function loadLastListReminderAt(): number {
+  if (typeof window === 'undefined') return Date.now();
+  try {
+    const raw = window.localStorage.getItem(LAST_LIST_REMINDER_KEY);
+    if (!raw) {
+      const now = Date.now();
+      window.localStorage.setItem(LAST_LIST_REMINDER_KEY, String(now));
+      return now;
+    }
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : Date.now();
+  } catch {
+    return Date.now();
+  }
+}
+
+export function saveLastListReminderAt(ts: number): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LAST_LIST_REMINDER_KEY, String(Math.floor(ts)));
+  } catch {
+    // ignore
+  }
+}
+
+export function sanitizeLinkCode(raw: string): string {
+  const cleaned = raw.trim().toLowerCase().replace(/[^a-z0-9-]/g, '');
+  return cleaned.slice(0, 48);
+}
+
+export function generateLinkCode(): string {
+  const words = ['hearth', 'sage', 'lantern', 'ember', 'moss', 'quill', 'pine', 'brook', 'clover', 'amber'];
+  const w1 = words[Math.floor(Math.random() * words.length)];
+  const w2 = words[Math.floor(Math.random() * words.length)];
+  const num = Math.floor(1000 + Math.random() * 9000);
+  return `${w1}-${w2}-${num}`;
+}
 
 export const DEFAULT_BREAK_MENU: string[] = [
   'Drink a full glass of cold water',
@@ -244,6 +285,71 @@ export function pickGentleNudgeCopy(
   return { ...picked, offerPark: false };
 }
 
+export function pickListProgressReminderCopy(params: {
+  activeTasksCount: number;
+  dailyRemainingCount: number;
+  stepsCompletedToday: number;
+  nextTaskTitle?: string;
+  nextStepLabel?: string;
+  nextStepMinutes?: number;
+  rotationIndex: number;
+}): { title: string; message: string; spokenResponse: string } {
+  const {
+    activeTasksCount,
+    dailyRemainingCount,
+    stepsCompletedToday,
+    nextTaskTitle,
+    nextStepLabel,
+    nextStepMinutes,
+    rotationIndex,
+  } = params;
+
+  if (activeTasksCount === 0) {
+    return {
+      title: 'List check-in · All clear',
+      message:
+        stepsCompletedToday > 0
+          ? `Nice work—you completed ${stepsCompletedToday} mini-task${stepsCompletedToday === 1 ? '' : 's'} today and your active list is empty.`
+          : 'Your active list is clear right now. Capture anything on your mind with Brain Dump whenever you need.',
+      spokenResponse:
+        stepsCompletedToday > 0
+          ? `Your Hearth list is clear, and you completed ${stepsCompletedToday} mini-tasks today.`
+          : 'Your Hearth list is clear right now.',
+    };
+  }
+
+  const progressNote =
+    stepsCompletedToday > 0
+      ? `You’ve already knocked out ${stepsCompletedToday} mini-task${stepsCompletedToday === 1 ? '' : 's'} today. `
+      : '';
+
+  const remainingSummary =
+    dailyRemainingCount > 0
+      ? `${dailyRemainingCount} daily priorit${dailyRemainingCount === 1 ? 'y' : 'ies'} (${activeTasksCount} total) left on your list.`
+      : `${activeTasksCount} task${activeTasksCount === 1 ? '' : 's'} remaining on your list.`;
+
+  const nextAction =
+    nextStepLabel && nextTaskTitle
+      ? `Easiest next mini-task: "${nextStepLabel}" (${nextStepMinutes ?? 5}m) from "${nextTaskTitle}".`
+      : nextTaskTitle
+      ? `Next task waiting: "${nextTaskTitle}".`
+      : 'Pick one tiny step to keep momentum going.';
+
+  const titles = [
+    `List reminder · ${activeTasksCount} left`,
+    `Steady check-in · Keep moving`,
+    `Gentle list nudge · ${dailyRemainingCount > 0 ? `${dailyRemainingCount} today` : `${activeTasksCount} open`}`,
+  ];
+
+  const title = titles[Math.abs(rotationIndex) % titles.length];
+  const message = `${progressNote}${remainingSummary} ${nextAction}`;
+  const spokenResponse = nextStepLabel
+    ? `${progressNote}${remainingSummary} Your next mini-task is ${nextStepLabel}, which takes about ${nextStepMinutes ?? 5} minutes. Finish it for 3 science facts!`
+    : `${progressNote}${remainingSummary} Open Hearth to tackle your next mini-task.`;
+
+  return { title, message, spokenResponse };
+}
+
 /**
  * Local offline heuristic organizer for Brain Dump when AI API is unavailable or rate-limited.
  */
@@ -402,6 +508,8 @@ export function createSampleTasks(): Task[] {
 
 export function createInitialState(includeSamples = false): AppState {
   const today = getTodayDateString();
+  const existingSyncCode = sanitizeLinkCode(loadSyncMeta().syncCode || '');
+  const defaultSiriCode = existingSyncCode.length >= 4 ? existingSyncCode : generateLinkCode();
 
   return {
     profile: {
@@ -434,6 +542,13 @@ export function createInitialState(includeSamples = false): AppState {
       quietEndHour: 8,
       ambientSound: 'off',
       ambientVolume: 0.25,
+      listReminderEnabled: true,
+      listReminderFrequencyMinutes: 60,
+      listReminderOnlyWhenTasksRemain: true,
+      speakReminders: false,
+      siriCode: defaultSiriCode,
+      siriAutoImport: true,
+      scienceFactRewardsEnabled: true,
     },
     tasks: includeSamples ? createSampleTasks() : [],
   };
@@ -702,12 +817,43 @@ export function normalizeAppState(rawInput: unknown): AppState {
     })),
   };
 
+  const mergedNudge = {
+    ...fallback.nudgeSettings,
+    ...rawNudge,
+  };
+  const rawFreq = Number(mergedNudge.listReminderFrequencyMinutes);
+  const clampedFreq = Number.isFinite(rawFreq)
+    ? Math.max(5, Math.min(480, Math.round(rawFreq)))
+    : fallback.nudgeSettings.listReminderFrequencyMinutes;
+  const cleanedSiriCode = sanitizeLinkCode(String(mergedNudge.siriCode || ''));
+
   const normalized: AppState = {
     profile,
     tasks,
     nudgeSettings: {
-      ...fallback.nudgeSettings,
-      ...rawNudge,
+      ...mergedNudge,
+      listReminderEnabled:
+        typeof rawNudge.listReminderEnabled === 'boolean'
+          ? rawNudge.listReminderEnabled
+          : fallback.nudgeSettings.listReminderEnabled,
+      listReminderFrequencyMinutes: clampedFreq,
+      listReminderOnlyWhenTasksRemain:
+        typeof rawNudge.listReminderOnlyWhenTasksRemain === 'boolean'
+          ? rawNudge.listReminderOnlyWhenTasksRemain
+          : fallback.nudgeSettings.listReminderOnlyWhenTasksRemain,
+      speakReminders:
+        typeof rawNudge.speakReminders === 'boolean'
+          ? rawNudge.speakReminders
+          : fallback.nudgeSettings.speakReminders,
+      siriCode: cleanedSiriCode.length >= 4 ? cleanedSiriCode : fallback.nudgeSettings.siriCode,
+      siriAutoImport:
+        typeof rawNudge.siriAutoImport === 'boolean'
+          ? rawNudge.siriAutoImport
+          : fallback.nudgeSettings.siriAutoImport,
+      scienceFactRewardsEnabled:
+        typeof rawNudge.scienceFactRewardsEnabled === 'boolean'
+          ? rawNudge.scienceFactRewardsEnabled
+          : fallback.nudgeSettings.scienceFactRewardsEnabled,
     },
   };
 

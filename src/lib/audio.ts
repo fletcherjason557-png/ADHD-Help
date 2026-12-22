@@ -311,12 +311,34 @@ export async function requestBrowserNotificationPermission(): Promise<Notificati
 export function sendBrowserNotification(title: string, body: string): void {
   if (!isBrowserNotificationSupported()) return;
   if (Notification.permission !== 'granted') return;
-  try {
-    new Notification(title, {
-      body,
-      silent: true,
-    });
-  } catch {
-    // Gracefully ignore in sandboxed iframes
+
+  const fallbackShow = () => {
+    try {
+      new Notification(title, {
+        body,
+        silent: true,
+      });
+    } catch {
+      // Gracefully ignore in sandboxed iframes
+    }
+  };
+
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    navigator.serviceWorker.getRegistration().then((reg) => {
+      if (reg && typeof reg.showNotification === 'function') {
+        reg
+          .showNotification(title, {
+            body,
+            icon: '/icon.svg',
+            badge: '/icon.svg',
+            tag: 'hearth-reminder',
+          })
+          .catch(fallbackShow);
+      } else {
+        fallbackShow();
+      }
+    }).catch(fallbackShow);
+  } else {
+    fallbackShow();
   }
 }

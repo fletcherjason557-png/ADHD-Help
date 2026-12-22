@@ -10,7 +10,9 @@ import type {
   NudgeSettings,
   RecurrenceRule,
   RoutineTemplate,
+  ScienceRewardState,
   ShrinkErrorState,
+  SiriInboxItem,
   StuckReason,
   Task,
   TaskCategory,
@@ -24,12 +26,15 @@ import {
   createSampleTasks,
   getTodayDateString,
   isWithinQuietHours,
+  loadLastListReminderAt,
   loadPersistedFocus,
   loadPersistedState,
   makeId,
   normalizeAppState,
   pickGentleNudgeCopy,
+  pickListProgressReminderCopy,
   rolloverStateForToday,
+  saveLastListReminderAt,
   savePersistedFocus,
   savePersistedState,
 } from './lib/store';
@@ -40,6 +45,13 @@ import {
   startAmbientSound,
   stopAmbientSound,
 } from './lib/audio';
+import { drawThreeScienceFacts, fetchAiScienceFacts } from './lib/scienceFacts';
+import {
+  ackSiriInbox,
+  fetchSiriInbox,
+  speakText,
+  syncSiriListStatus,
+} from './lib/siri';
 import { Sidebar } from './components/Sidebar';
 import { TodayView } from './components/TodayView';
 import { ProjectsView } from './components/ProjectsView';
@@ -49,6 +61,7 @@ import { SettingsAndInsightsView } from './components/SettingsAndInsightsView';
 import { BrainDumpModal } from './components/BrainDumpModal';
 import { EveningWindDownModal } from './components/EveningWindDownModal';
 import { NudgeToast } from './components/NudgeToast';
+import { ScienceFactsRewardModal } from './components/ScienceFactsRewardModal';
 
 const VIEW_LABELS: Record<ViewTab, string> = {
   today: 'Today',
@@ -76,8 +89,17 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<ViewTab>('today');
   const [brainDumpOpen, setBrainDumpOpen] = useState(false);
   const [brainDumpAutoVoice, setBrainDumpAutoVoice] = useState(false);
+  const [brainDumpInitText, setBrainDumpInitText] = useState('');
+  const [brainDumpAutoAnalyze, setBrainDumpAutoAnalyze] = useState(false);
+  const [brainDumpAutoOrganizeVoice, setBrainDumpAutoOrganizeVoice] = useState(false);
+  const [brainDumpInitDrafts, setBrainDumpInitDrafts] = useState<BrainDumpDraftTask[] | undefined>(undefined);
+  const [brainDumpInitEncouragement, setBrainDumpInitEncouragement] = useState<string | null>(null);
   const [windDownOpen, setWindDownOpen] = useState(false);
   const [activeNudge, setActiveNudge] = useState<ActiveNudge | null>(null);
+  const [scienceReward, setScienceReward] = useState<ScienceRewardState | null>(null);
+  const [loadingMoreFacts, setLoadingMoreFacts] = useState(false);
+  const [factRefreshNotice, setFactRefreshNotice] = useState<string | null>(null);
+  const [lastListReminderAt, setLastListReminderAt] = useState<number>(() => loadLastListReminderAt());
   const [shrinkingStepId, setShrinkingStepId] = useState<string | null>(null);
   const [shrinkError, setShrinkError] = useState<ShrinkErrorState | null>(null);
 
@@ -85,9 +107,14 @@ export default function App() {
   const [isAmbientPlaying, setIsAmbientPlaying] = useState(false);
 
   const lastInteractionRef = useRef<number>(Date.now());
+  const lastListReminderAtRef = useRef<number>(lastListReminderAt);
+  lastListReminderAtRef.current = lastListReminderAt;
   const snoozeUntilRef = useRef<number>(0);
   const nudgeRotationRef = useRef<number>(0);
+  const listReminderRotationRef = useRef<number>(0);
   const snoozeCountsRef = useRef<Record<string, number>>({});
+  const siriSyncBusyRef = useRef(false);
+  const siriDeepLinkHandledRef = useRef(false);
 
   // Persist app state & active focus timer cleanly to localStorage
   useEffect(() => {
@@ -266,6 +293,311 @@ export default function App() {
     focus.isRunning,
     state.nudgeSettings.enabled,
     triggerGentleNudge,
+  ]);
+
+  // Regular List-Progress Reminder Trigger & Scheduler
+  const triggerListReminder = useCallback(
+    (ignoreQuietHours = false) => {
+      const current = stateRef.current;
+      const settings = current.nudgeSettings;
+      if (
+        !ignoreQuietHours &&
+        isWithinQuietHours(settings.quietHoursEnabled, settings.quietStartHour, settings.quietEndHour)
+      ) {
+        return;
+      }
+
+      const active = current.tasks.filter((t) => t.status === 'active');
+      if (!ignoreQuietHours && settings.listReminderOnlyWhenTasksRemain && active.length === 0) {
+        return;
+      }
+
+      const dailyOpen = active.filter((t) => t.category === 'daily');
+      const projectOpen = active.filter((t) => t.category === 'project');
+      const targetTask = dailyOpen[0] ?? projectOpen[0] ?? active[0];
+      const nextStep = targetTask?.microSteps.find((s) => !s.done);
+
+      const copy = pickListProgressReminderCopy({
+        activeTasksCount: active.length,
+        dailyRemainingCount: dailyOpen.length,
+        stepsCompletedToday: current.profile.stepsCompletedToday,
+        nextTaskTitle: targetTask?.title,
+        nextStepLabel: nextStep?.label,
+        nextStepMinutes: nextStep?.minutes,
+        rotationIndex: listReminderRotationRef.current++,
+      });
+
+      const now = Date.now();
+      setLastListReminderAt(now);
+      saveLastListReminderAt(now);
+
+      playSoftChime(settings.chimeStyle, 'nudge');
+      if (settings.browserNotificationsEnabled) {
+        sendBrowserNotification(copy.title, copy.message);
+      }
+      if (settings.speakReminders) {
+        speakText(copy.spokenResponse);
+      }
+
+      setActiveNudge({
+        id: makeId('listrem'),
+        kind: 'list-reminder',
+        title: copy.title,
+        message: copy.message,
+        taskId: targetTask?.id,
+        stepId: nextStep?.id,
+        createdAt: now,
+      });
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!state.nudgeSettings.listReminderEnabled) return;
+
+    const checkListReminder = () => {
+      const now = Date.now();
+      if (
+        focus.isRunning ||
+        brainDumpOpen ||
+        windDownOpen ||
+        Boolean(scienceReward) ||
+        now < snoozeUntilRef.current
+      ) {
+        return;
+      }
+      const settings = stateRef.current.nudgeSettings;
+      if (
+        isWithinQuietHours(settings.quietHoursEnabled, settings.quietStartHour, settings.quietEndHour)
+      ) {
+        return;
+      }
+      const freqMs = Math.max(5, settings.listReminderFrequencyMinutes) * 60_000;
+      if (now - lastListReminderAtRef.current >= freqMs) {
+        triggerListReminder(false);
+      }
+    };
+
+    const interval = window.setInterval(checkListReminder, 15_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        checkListReminder();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', checkListReminder);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', checkListReminder);
+    };
+  }, [
+    brainDumpOpen,
+    focus.isRunning,
+    scienceReward,
+    state.nudgeSettings.listReminderEnabled,
+    state.nudgeSettings.listReminderFrequencyMinutes,
+    triggerListReminder,
+    windDownOpen,
+  ]);
+
+  // Siri URL Deep-Link Handler (/?action=brain-dump&text=... or &voice=1&driving=1)
+  useEffect(() => {
+    if (siriDeepLinkHandledRef.current || typeof window === 'undefined') return;
+    siriDeepLinkHandledRef.current = true;
+    const params = new URLSearchParams(window.location.search);
+    const action = (params.get('action') || params.get('siri') || '').toLowerCase();
+    if (action !== 'brain-dump') return;
+
+    const text = (params.get('text') || '').trim();
+    const voice = params.get('voice') === '1' || params.get('driving') === '1';
+
+    setBrainDumpInitDrafts(undefined);
+    setBrainDumpInitEncouragement(null);
+    if (text) {
+      setBrainDumpInitText(text);
+      setBrainDumpAutoAnalyze(true);
+      setBrainDumpAutoVoice(false);
+      setBrainDumpAutoOrganizeVoice(false);
+      setBrainDumpOpen(true);
+    } else if (voice) {
+      setBrainDumpInitText('');
+      setBrainDumpAutoAnalyze(false);
+      setBrainDumpAutoVoice(true);
+      setBrainDumpAutoOrganizeVoice(true);
+      setBrainDumpOpen(true);
+    } else {
+      setBrainDumpOpen(true);
+    }
+
+    params.delete('action');
+    params.delete('siri');
+    params.delete('text');
+    params.delete('voice');
+    params.delete('driving');
+    const cleanSearch = params.toString();
+    const nextUrl = `${window.location.pathname}${cleanSearch ? `?${cleanSearch}` : ''}${window.location.hash}`;
+    window.history.replaceState({}, '', nextUrl);
+  }, []);
+
+  // Siri Inbox Auto-Sync (imports driving brain dumps captured via Apple Shortcuts)
+  const checkSiriInbox = useCallback(async (): Promise<number> => {
+    const code = stateRef.current.nudgeSettings.siriCode;
+    if (!code || code.length < 4 || siriSyncBusyRef.current) return 0;
+    siriSyncBusyRef.current = true;
+    try {
+      const items: SiriInboxItem[] = await fetchSiriInbox(code);
+      if (items.length === 0) return 0;
+
+      const allDrafts: BrainDumpDraftTask[] = items.flatMap((item) =>
+        item.tasks.map((t) => ({
+          tempId: makeId('draft'),
+          selected: true,
+          title: t.title,
+          notes: t.notes,
+          category: t.category,
+          estimatedMinutes: t.estimatedMinutes,
+          energyLevel: t.energyLevel,
+          recurrence: t.recurrence,
+          dueLabel: t.dueLabel,
+          timeBlock: t.timeBlock,
+          microSteps: t.microSteps.map((s) => ({
+            id: makeId('dstep'),
+            label: s.label,
+            minutes: s.minutes,
+          })),
+        }))
+      );
+
+      if (allDrafts.length === 0) {
+        await ackSiriInbox(
+          code,
+          items.map((i) => i.id)
+        );
+        return 0;
+      }
+
+      const current = stateRef.current;
+      if (current.nudgeSettings.siriAutoImport) {
+        const nowIso = new Date().toISOString();
+        const cap = current.profile.bareMinimumMode ? 1 : 3;
+        let currentDailyCount = current.tasks.filter(
+          (t) => t.status === 'active' && t.category === 'daily'
+        ).length;
+
+        const created: Task[] = allDrafts.map((d) => {
+          let assignedCategory: TaskCategory = d.category;
+          if (assignedCategory === 'daily') {
+            if (currentDailyCount >= cap) {
+              assignedCategory = 'later';
+            } else {
+              currentDailyCount += 1;
+            }
+          }
+          const steps = d.microSteps.map((s) => ({
+            id: makeId('step'),
+            label: s.label.trim() || 'Start for 2 minutes',
+            minutes: s.minutes,
+            done: false,
+          }));
+          return {
+            id: makeId('task'),
+            title: d.title.trim(),
+            notes: d.notes.trim(),
+            category: assignedCategory,
+            status: 'active',
+            estimatedMinutes: steps.reduce((sum, s) => sum + s.minutes, 0) || d.estimatedMinutes,
+            energyLevel: d.energyLevel || 'steady',
+            recurrence: d.recurrence || 'none',
+            dueLabel: d.dueLabel.trim() || undefined,
+            timeBlock: d.timeBlock || 'anytime',
+            createdAt: nowIso,
+            lastTouchedAt: nowIso,
+            microSteps: steps,
+          };
+        });
+
+        setState((prev) => ({
+          ...prev,
+          profile: { ...prev.profile, hasSeenWelcome: true },
+          tasks: [...created, ...prev.tasks],
+        }));
+
+        await ackSiriInbox(
+          code,
+          items.map((i) => i.id)
+        );
+        playSoftChime(current.nudgeSettings.chimeStyle, 'task');
+        setActiveNudge({
+          id: makeId('siri-imp'),
+          kind: 'info',
+          title: 'Siri Driving Dump imported',
+          message: `Added ${created.length} task${created.length === 1 ? '' : 's'} from your hands-free voice note.`,
+          createdAt: Date.now(),
+        });
+      } else {
+        await ackSiriInbox(
+          code,
+          items.map((i) => i.id)
+        );
+        setBrainDumpInitText('');
+        setBrainDumpAutoAnalyze(false);
+        setBrainDumpAutoVoice(false);
+        setBrainDumpInitDrafts(allDrafts);
+        setBrainDumpInitEncouragement(items[0]?.encouragement || 'Captured via Siri while driving.');
+        setBrainDumpOpen(true);
+      }
+
+      return items.length;
+    } catch {
+      return 0;
+    } finally {
+      siriSyncBusyRef.current = false;
+    }
+  }, []);
+
+  useEffect(() => {
+    void checkSiriInbox();
+    const interval = window.setInterval(() => {
+      void checkSiriInbox();
+    }, 45_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void checkSiriInbox();
+      }
+    };
+    window.addEventListener('focus', onVisible);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', onVisible);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [checkSiriInbox, state.nudgeSettings.siriCode]);
+
+  // Debounced Siri List Status Sync (powers iOS closed-app reminder endpoint)
+  useEffect(() => {
+    const code = state.nudgeSettings.siriCode;
+    if (!code || code.length < 4) return;
+    const timer = window.setTimeout(() => {
+      const targetTask = dailyTasks[0] ?? activeProjects[0] ?? activeTasks[0];
+      const nextStep = targetTask?.microSteps.find((s) => !s.done);
+      void syncSiriListStatus(code, {
+        activeTasksCount: activeTasks.length,
+        dailyRemainingCount: dailyTasks.length,
+        completedTodayCount: state.profile.stepsCompletedToday,
+        nextTaskTitle: targetTask?.title,
+        nextStepLabel: nextStep?.label,
+        nextStepMinutes: nextStep?.minutes,
+      });
+    }, 2000);
+    return () => window.clearTimeout(timer);
+  }, [
+    activeProjects,
+    activeTasks,
+    dailyTasks,
+    state.nudgeSettings.siriCode,
+    state.profile.stepsCompletedToday,
   ]);
 
   // Drift-Free Timestamp Focus / Break Countdown Ticker (100% accurate wall-clock elapsed math)
@@ -514,7 +846,29 @@ export default function App() {
 
       delete snoozeCountsRef.current[`${taskId}:${stepId}`];
 
-      if (completedTask) {
+      const rewardEnabled = current.nudgeSettings.scienceFactRewardsEnabled;
+      const undoStepAction: UndoAction = {
+        label: 'Undo step',
+        kind: 'uncomplete-step',
+        taskId,
+        stepId,
+        wasTaskCompleted: Boolean(completedTask),
+        wasProjectCompleted: Boolean(completedTask && (completedTask as Task).category === 'project'),
+        logEntryId: createdLogId,
+      };
+
+      if (stepNowDone && rewardEnabled) {
+        playSoftChime(current.nudgeSettings.chimeStyle, completedTask ? 'task' : 'step');
+        setFactRefreshNotice(null);
+        setScienceReward({
+          id: makeId('sci'),
+          stepLabel: toggledStepLabel,
+          taskTitle: toggledTaskTitle,
+          completedWholeTask: Boolean(completedTask),
+          facts: drawThreeScienceFacts(),
+          undoAction: undoStepAction,
+        });
+      } else if (completedTask) {
         playSoftChime(current.nudgeSettings.chimeStyle, 'task');
         const finished = completedTask as Task;
         setActiveNudge({
@@ -523,15 +877,7 @@ export default function App() {
           title: finished.category === 'project' ? 'Project Complete' : 'Task Complete',
           message: `"${finished.title}" is finished.`,
           createdAt: Date.now(),
-          undoAction: {
-            label: 'Undo step',
-            kind: 'uncomplete-step',
-            taskId,
-            stepId,
-            wasTaskCompleted: true,
-            wasProjectCompleted: finished.category === 'project',
-            logEntryId: createdLogId,
-          },
+          undoAction: undoStepAction,
         });
       } else if (stepNowDone) {
         playSoftChime(current.nudgeSettings.chimeStyle, 'step');
@@ -539,6 +885,39 @@ export default function App() {
     },
     [touchActivity]
   );
+
+  const handleRefreshScienceFacts = useCallback(async () => {
+    setLoadingMoreFacts(true);
+    setFactRefreshNotice(null);
+    const currentReward = scienceReward;
+    const excludeTitles = currentReward ? currentReward.facts.map((f) => f.title) : [];
+    const excludeIds = currentReward ? currentReward.facts.map((f) => f.id) : [];
+
+    try {
+      const aiFacts = await fetchAiScienceFacts(excludeTitles, currentReward?.stepLabel);
+      if (aiFacts && aiFacts.length === 3) {
+        setScienceReward((prev) => (prev ? { ...prev, id: makeId('sci'), facts: aiFacts } : prev));
+        setFactRefreshNotice('Generated 3 fresh History of Science facts with AI.');
+      } else {
+        const nextFacts = drawThreeScienceFacts(excludeIds);
+        setScienceReward((prev) => (prev ? { ...prev, id: makeId('sci'), facts: nextFacts } : prev));
+        setFactRefreshNotice('Showing 3 more facts from your curated offline science deck.');
+      }
+    } finally {
+      setLoadingMoreFacts(false);
+    }
+  }, [scienceReward]);
+
+  const handlePreviewScienceFacts = useCallback(() => {
+    setFactRefreshNotice(null);
+    setScienceReward({
+      id: makeId('sci'),
+      stepLabel: 'Preview reward',
+      taskTitle: 'History of Science',
+      completedWholeTask: false,
+      facts: drawThreeScienceFacts(),
+    });
+  }, []);
 
   const handleShrinkStep = useCallback(
     async (taskId: string, stepId: string) => {
@@ -1637,9 +2016,13 @@ export default function App() {
               profile={state.profile}
               nudgeSettings={state.nudgeSettings}
               fullState={state}
+              lastListReminderAt={lastListReminderAt}
               onUpdateProfile={handleUpdateProfile}
               onUpdateNudgeSettings={handleUpdateNudgeSettings}
               onTriggerTestNudge={() => triggerGentleNudge('checkin', true)}
+              onTriggerTestListReminder={() => triggerListReminder(true)}
+              onPreviewScienceFacts={handlePreviewScienceFacts}
+              onCheckSiriInboxNow={checkSiriInbox}
               onImportState={(imported) => setState(normalizeAppState(imported))}
               onResetAll={() => {
                 stopAmbientSound();
@@ -1655,11 +2038,27 @@ export default function App() {
       <BrainDumpModal
         isOpen={brainDumpOpen}
         autoStartVoice={brainDumpAutoVoice}
+        initialText={brainDumpInitText}
+        autoAnalyzeOnOpen={brainDumpAutoAnalyze}
+        autoOrganizeVoiceDefault={brainDumpAutoOrganizeVoice}
+        initialDrafts={brainDumpInitDrafts}
+        initialEncouragement={brainDumpInitEncouragement}
+        onOpenSiriSetup={() => {
+          setActiveTab('settings');
+          window.setTimeout(() => {
+            document.getElementById('siri-driving-setup')?.scrollIntoView({ behavior: 'smooth' });
+          }, 80);
+        }}
         activeDailyCount={Math.min(dailyTasks.length, dailyCap)}
         dailyCap={dailyCap}
         onClose={() => {
           setBrainDumpOpen(false);
           setBrainDumpAutoVoice(false);
+          setBrainDumpInitText('');
+          setBrainDumpAutoAnalyze(false);
+          setBrainDumpAutoOrganizeVoice(false);
+          setBrainDumpInitDrafts(undefined);
+          setBrainDumpInitEncouragement(null);
         }}
         onCommitTasks={handleCommitBrainDump}
       />
@@ -1674,6 +2073,21 @@ export default function App() {
         onCompleteWindDown={handleCompleteWindDown}
       />
 
+      {/* History of Science Facts Reward Modal */}
+      <ScienceFactsRewardModal
+        reward={scienceReward}
+        loadingMore={loadingMoreFacts}
+        refreshNotice={factRefreshNotice}
+        onClose={() => {
+          setScienceReward(null);
+          setFactRefreshNotice(null);
+        }}
+        onRefreshFacts={() => {
+          void handleRefreshScienceFacts();
+        }}
+        onUndo={handleUndo}
+      />
+
       {/* Gentle Nudge & Undo Toast */}
       <NudgeToast
         nudge={activeNudge}
@@ -1683,6 +2097,7 @@ export default function App() {
         onShrinkStep={handleShrinkStep}
         onMoveToLater={(tId) => handleChangeCategory(tId, 'later')}
         onUndo={handleUndo}
+        onOpenSettings={() => setActiveTab('settings')}
       />
     </div>
   );

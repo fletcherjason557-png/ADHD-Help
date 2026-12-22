@@ -94,6 +94,323 @@ function sanitizeSyncCode(raw: string): string | null {
   return cleaned;
 }
 
+interface NormalizedDumpTask {
+  title: string;
+  notes: string;
+  category: 'daily' | 'project' | 'later';
+  energyLevel: 'low' | 'steady' | 'high';
+  dueLabel: string;
+  timeBlock: 'anytime' | 'morning' | 'afternoon' | 'evening';
+  recurrence: 'none' | 'daily' | 'weekdays' | 'weekly';
+  estimatedMinutes: number;
+  microSteps: { label: string; minutes: number }[];
+}
+
+interface StoredSiriInboxItem {
+  id: string;
+  createdAt: string;
+  rawText: string;
+  encouragement: string;
+  spokenResponse: string;
+  usedFallback: boolean;
+  tasks: NormalizedDumpTask[];
+}
+
+interface StoredSiriStatus {
+  updatedAt: string;
+  activeTasksCount: number;
+  dailyRemainingCount: number;
+  completedTodayCount: number;
+  nextTaskTitle: string;
+  nextStepLabel: string;
+  nextStepMinutes: number;
+}
+
+function writeJsonAtomic(targetPath: string, data: unknown): void {
+  fs.mkdirSync(SYNC_DIR, { recursive: true });
+  const tempPath = `${targetPath}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
+  fs.writeFileSync(tempPath, JSON.stringify(data), 'utf-8');
+  fs.renameSync(tempPath, targetPath);
+}
+
+function getSiriInboxPath(code: string): string {
+  return path.join(SYNC_DIR, `siri-inbox-${code}.json`);
+}
+
+function getSiriStatusPath(code: string): string {
+  return path.join(SYNC_DIR, `siri-status-${code}.json`);
+}
+
+function readSiriInbox(code: string): StoredSiriInboxItem[] {
+  const target = getSiriInboxPath(code);
+  if (!fs.existsSync(target)) return [];
+  try {
+    const raw = fs.readFileSync(target, 'utf-8');
+    const parsed = JSON.parse(raw) as { items?: StoredSiriInboxItem[] };
+    return Array.isArray(parsed.items) ? parsed.items : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeSiriInbox(code: string, items: StoredSiriInboxItem[]): void {
+  writeJsonAtomic(getSiriInboxPath(code), { items: items.slice(0, 50) });
+}
+
+function buildServerFallbackBrainDump(
+  dumpText: string,
+  dailyCap = 3,
+  activeDailyCount = 0
+): { encouragement: string; tasks: NormalizedDumpTask[] } {
+  const chunks = dumpText
+    .split(/\n+|(?<=[.!?])\s+|;\s*|\b(?:and also|also need to|plus I need to)\b/i)
+    .map((c) => c.replace(/^[-*•\d.)\s]+/, '').trim())
+    .map((c) => c.replace(/^(i need to|need to|have to|gotta|must|should|remember to)\s+/i, '').trim())
+    .filter((c) => c.length >= 3)
+    .slice(0, 6);
+
+  const items = chunks.length > 0 ? chunks : [dumpText.trim().slice(0, 120)];
+  let openDaily = Math.max(0, dailyCap - activeDailyCount);
+  let assignedProject = false;
+
+  const tasks: NormalizedDumpTask[] = items.map((phrase) => {
+    const cleanTitle = phrase.charAt(0).toUpperCase() + phrase.slice(1).replace(/[.]+$/, '');
+    const lower = phrase.toLowerCase();
+
+    const isDreaded = /(dread|overdue|tax|expense|report|project|paperwork|avoid|putting off)/.test(lower);
+    const isUrgent = /(today|tonight|asap|urgent|by \d|before \d|meeting|email|reply)/.test(lower);
+
+    let category: 'daily' | 'project' | 'later' = 'later';
+    if (isDreaded && !assignedProject) {
+      category = 'project';
+      assignedProject = true;
+    } else if (openDaily > 0 && (isUrgent || items.length <= 3)) {
+      category = 'daily';
+      openDaily -= 1;
+    }
+
+    const dueMatch = phrase.match(
+      /\b(today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|by \d{1,2}(?::\d{2})?\s?(?:am|pm)?)\b/i
+    );
+    const dueLabel = dueMatch ? dueMatch[0] : '';
+
+    const timeBlock: 'anytime' | 'morning' | 'afternoon' | 'evening' =
+      /\b(morning|breakfast|\d{1,2}(?::\d{2})?\s?am)\b/.test(lower)
+        ? 'morning'
+        : /\b(afternoon|lunch|[1-5](?::\d{2})?\s?pm)\b/.test(lower)
+        ? 'afternoon'
+        : /\b(evening|tonight|dinner|night|bed|(?:[6-9]|1[0-1])(?::\d{2})?\s?pm)\b/.test(lower)
+        ? 'evening'
+        : 'anytime';
+
+    const energyLevel: 'low' | 'steady' | 'high' = isDreaded
+      ? 'high'
+      : /(buy|water|text|call|wash|wipe|clear|fold|list|milk|pick up)/.test(lower)
+      ? 'low'
+      : 'steady';
+
+    const microSteps = isDreaded
+      ? [
+          { label: `Open what you need for "${cleanTitle}" (no pressure to finish)`, minutes: 2 },
+          { label: 'Spend 5 minutes on the easiest first piece', minutes: 5 },
+          { label: 'Jot a 1-line note on what comes next and pause', minutes: 3 },
+        ]
+      : [
+          { label: `Spend 2 minutes getting started on "${cleanTitle}"`, minutes: 2 },
+          { label: `Finish or wrap up "${cleanTitle}"`, minutes: 5 },
+        ];
+
+    return {
+      title: cleanTitle,
+      notes: 'Captured via Siri driving brain dump (organized locally).',
+      category,
+      energyLevel,
+      dueLabel,
+      timeBlock,
+      recurrence: 'none',
+      estimatedMinutes: microSteps.reduce((sum, s) => sum + s.minutes, 0),
+      microSteps,
+    };
+  });
+
+  return {
+    encouragement: 'Captured safely while you drive and broken into calm starter steps.',
+    tasks,
+  };
+}
+
+function buildSiriSpokenConfirmation(taskTitles: string[]): string {
+  if (taskTitles.length === 0) {
+    return 'I received your note, but did not spot a clear task yet. Drive safe.';
+  }
+  const cleanTitles = taskTitles.map((t) => t.replace(/[.]+$/, '').trim()).filter(Boolean);
+  if (cleanTitles.length === 1) {
+    return `Saved 1 task to Hearth: ${cleanTitles[0]}. Drive safe.`;
+  }
+  if (cleanTitles.length === 2) {
+    return `Saved 2 tasks to Hearth: ${cleanTitles[0]} and ${cleanTitles[1]}. Drive safe.`;
+  }
+  if (cleanTitles.length <= 4) {
+    const head = cleanTitles.slice(0, -1).join(', ');
+    const last = cleanTitles[cleanTitles.length - 1];
+    return `Saved ${cleanTitles.length} tasks to Hearth: ${head}, and ${last}. Drive safe.`;
+  }
+  return `Saved ${cleanTitles.length} tasks to Hearth, starting with ${cleanTitles[0]} and ${cleanTitles[1]}. Drive safe.`;
+}
+
+async function organizeBrainDumpWithAI(
+  ai: GoogleGenAI,
+  dumpText: string,
+  dailyCap: number,
+  activeDailyCount: number
+): Promise<{ encouragement: string; tasks: NormalizedDumpTask[] }> {
+  const remainingDailySlots = Math.max(0, dailyCap - activeDailyCount);
+
+  const response = await withRetry(() =>
+    ai.models.generateContent({
+      model: MODEL_NAME,
+      contents: `Brain dump from user:\n"""\n${dumpText}\n"""\n\nOpen Daily Priority slots right now: ${remainingDailySlots} (cap: ${dailyCap}). Extract clear tasks with tiny starter micro-steps, energy tags, optional gentle due dates, and recurrence if mentioned.`,
+      config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        systemInstruction:
+          'You are a warm, grounded ADHD executive-function organizer inside a calm task & focus app called Hearth. ' +
+          'Turn messy thoughts into clear, concrete, calm tasks. Rules: ' +
+          '1. Create 1 to 6 distinct tasks depending on how many items are in the dump. ' +
+          '2. Category assignment: assign "project" to a dreaded, overdue, or large multi-step task (at most 1 big project per dump); assign "daily" to urgent or high-impact tasks today (respecting the remaining daily slots count); assign "later" to smaller errands or later items. ' +
+          '3. Break EVERY task into 2 to 5 concrete, non-overwhelming micro-steps (2 to 10 minutes each). The very first micro-step MUST be an ultra-low-friction starter action (e.g., "Open the document and write a rough title"). ' +
+          '4. Tag energyLevel as "low" (easy/quick/fog-friendly), "steady" (moderate focus), or "high" (deep focus or dreaded). ' +
+          '5. If the user mentions a deadline or time (e.g. "by 4pm", "Thursday", "tomorrow"), put a short calm label in dueLabel (e.g., "Today · 4pm" or "Thursday"); otherwise empty string. ' +
+          '6. Set timeBlock to "morning", "afternoon", "evening", or "anytime". Set recurrence to "daily", "weekdays", "weekly", or "none" if repeating is mentioned. ' +
+          '7. Use plain, practical everyday phrasing—no gamification, XP, or roleplay language. ' +
+          '8. Provide a short, compassionate 1-sentence encouragement note.',
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            encouragement: {
+              type: Type.STRING,
+              description: 'One calm, supportive sentence acknowledging the brain dump.',
+            },
+            tasks: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  title: { type: Type.STRING, description: 'Clear, concise task title.' },
+                  notes: { type: Type.STRING, description: 'Optional brief context or gentle tip.' },
+                  category: {
+                    type: Type.STRING,
+                    description: 'Must be exactly one of: daily, project, later',
+                  },
+                  energyLevel: {
+                    type: Type.STRING,
+                    description: 'Must be one of: low, steady, high',
+                  },
+                  dueLabel: {
+                    type: Type.STRING,
+                    description: 'Optional short deadline label like "Today 4pm" or empty string.',
+                  },
+                  timeBlock: {
+                    type: Type.STRING,
+                    description: 'One of: anytime, morning, afternoon, evening',
+                  },
+                  recurrence: {
+                    type: Type.STRING,
+                    description: 'One of: none, daily, weekdays, weekly',
+                  },
+                  estimatedMinutes: {
+                    type: Type.INTEGER,
+                    description: 'Total estimated minutes across all micro-steps.',
+                  },
+                  microSteps: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        label: { type: Type.STRING, description: 'Tiny concrete action step.' },
+                        minutes: { type: Type.INTEGER, description: 'Estimated minutes (1-15).' },
+                      },
+                      required: ['label', 'minutes'],
+                    },
+                  },
+                },
+                required: ['title', 'category', 'estimatedMinutes', 'microSteps'],
+              },
+            },
+          },
+          required: ['encouragement', 'tasks'],
+        },
+      },
+    })
+  );
+
+  const rawText = (response.text ?? '').trim();
+  if (!rawText) {
+    throw new Error('Received an empty response from the AI service. Please try again.');
+  }
+
+  const parsed = JSON.parse(rawText);
+  const tasks: NormalizedDumpTask[] = Array.isArray(parsed.tasks)
+    ? parsed.tasks.map((t: Record<string, unknown>) => {
+        const rawCat = String(t.category ?? 'later').toLowerCase();
+        const category: 'daily' | 'project' | 'later' =
+          rawCat === 'daily' || rawCat === 'project' || rawCat === 'later'
+            ? rawCat
+            : rawCat === 'boss'
+            ? 'project'
+            : 'later';
+        const rawEnergy = String(t.energyLevel ?? 'steady').toLowerCase();
+        const energyLevel: 'low' | 'steady' | 'high' =
+          rawEnergy === 'low' || rawEnergy === 'steady' || rawEnergy === 'high' ? rawEnergy : 'steady';
+        const rawTimeBlock = String(t.timeBlock ?? 'anytime').toLowerCase();
+        const timeBlock: 'anytime' | 'morning' | 'afternoon' | 'evening' =
+          rawTimeBlock === 'morning' ||
+          rawTimeBlock === 'afternoon' ||
+          rawTimeBlock === 'evening' ||
+          rawTimeBlock === 'anytime'
+            ? rawTimeBlock
+            : 'anytime';
+        const rawRec = String(t.recurrence ?? 'none').toLowerCase();
+        const recurrence: 'none' | 'daily' | 'weekdays' | 'weekly' =
+          rawRec === 'daily' || rawRec === 'weekdays' || rawRec === 'weekly' ? rawRec : 'none';
+
+        const microSteps = Array.isArray(t.microSteps)
+          ? t.microSteps
+              .map((s: Record<string, unknown>) => ({
+                label: String(s.label ?? '').trim(),
+                minutes: Math.max(1, Math.min(30, Number(s.minutes) || 5)),
+              }))
+              .filter((s: { label: string }) => s.label.length > 0)
+          : [];
+
+        const totalStepMins = microSteps.reduce((acc: number, s: { minutes: number }) => acc + s.minutes, 0);
+
+        return {
+          title: String(t.title ?? 'Untitled Task').trim(),
+          notes: typeof t.notes === 'string' ? t.notes.trim() : '',
+          category,
+          energyLevel,
+          dueLabel: typeof t.dueLabel === 'string' ? t.dueLabel.trim().slice(0, 40) : '',
+          timeBlock,
+          recurrence,
+          estimatedMinutes: Math.max(2, Math.min(180, totalStepMins || Number(t.estimatedMinutes) || 15)),
+          microSteps:
+            microSteps.length > 0
+              ? microSteps
+              : [{ label: 'Spend 2 minutes opening what you need to begin', minutes: 2 }],
+        };
+      })
+    : [];
+
+  return {
+    encouragement:
+      typeof parsed.encouragement === 'string' && parsed.encouragement.trim()
+        ? parsed.encouragement.trim()
+        : 'Everything is out of your head and sorted into small, doable steps.',
+    tasks,
+  };
+}
+
 async function createServer() {
   const app = express();
   app.use(express.json({ limit: '15mb' }));
@@ -189,82 +506,310 @@ async function createServer() {
       return;
     }
 
-    const remainingDailySlots = Math.max(0, dailyCap - activeDailyCount);
+    try {
+      const result = await organizeBrainDumpWithAI(ai, dumpText, dailyCap, activeDailyCount);
+      res.json(result);
+    } catch (err: unknown) {
+      const formatted = formatGeminiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  // ============================================================================
+  // Siri / Apple Shortcuts Hands-Free Driving Brain Dump & Reminder Endpoints
+  // ============================================================================
+  app.post('/api/siri/brain-dump', async (req, res) => {
+    const rawCode = String(req.body?.code ?? req.body?.syncCode ?? req.query?.code ?? '');
+    const code = sanitizeSyncCode(rawCode);
+    const dumpText = String(
+      req.body?.text ?? req.body?.dumpText ?? req.body?.spokenText ?? req.query?.text ?? ''
+    ).trim();
+
+    if (!code) {
+      res.status(400).json({
+        ok: false,
+        error: 'Invalid or missing Siri Link Code (4–48 lowercase letters, numbers, or hyphens).',
+        spokenResponse: 'I could not connect to Hearth because the link code is missing or invalid.',
+      });
+      return;
+    }
+
+    if (!dumpText) {
+      res.status(400).json({
+        ok: false,
+        error: 'No spoken text was provided.',
+        spokenResponse: 'I did not hear anything to save. Try again when you are ready.',
+      });
+      return;
+    }
+
+    if (dumpText.length > 4000) {
+      res.status(400).json({
+        ok: false,
+        error: 'Brain dump is too long (maximum 4,000 characters).',
+        spokenResponse: 'That note was a little too long for one brain dump. Try splitting it in two.',
+      });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    let result: { encouragement: string; tasks: NormalizedDumpTask[] };
+    let usedFallback = false;
+
+    if (ai) {
+      try {
+        result = await organizeBrainDumpWithAI(ai, dumpText, 3, 0);
+      } catch (err: unknown) {
+        console.warn('Siri brain dump AI unavailable, falling back to local parser:', err);
+        result = buildServerFallbackBrainDump(dumpText, 3, 0);
+        usedFallback = true;
+      }
+    } else {
+      result = buildServerFallbackBrainDump(dumpText, 3, 0);
+      usedFallback = true;
+    }
+
+    const taskTitles = result.tasks.map((t) => t.title);
+    const spokenResponse = buildSiriSpokenConfirmation(taskTitles);
+    const item: StoredSiriInboxItem = {
+      id: `siri-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+      createdAt: new Date().toISOString(),
+      rawText: dumpText,
+      encouragement: result.encouragement,
+      spokenResponse,
+      usedFallback,
+      tasks: result.tasks,
+    };
 
     try {
+      const existing = readSiriInbox(code);
+      writeSiriInbox(code, [item, ...existing]);
+    } catch {
+      res.status(500).json({
+        ok: false,
+        error: 'Could not save Siri brain dump to inbox.',
+        spokenResponse: 'Sorry, Hearth could not save that note right now. Drive safe.',
+      });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      itemId: item.id,
+      taskCount: result.tasks.length,
+      taskTitles,
+      encouragement: result.encouragement,
+      spokenResponse,
+      usedFallback,
+      tasks: result.tasks,
+    });
+  });
+
+  app.get('/api/siri/inbox/:code', (req, res) => {
+    const code = sanitizeSyncCode(String(req.params.code || ''));
+    if (!code) {
+      res.status(400).json({ ok: false, error: 'Invalid Siri Link Code format.' });
+      return;
+    }
+    res.json({ ok: true, items: readSiriInbox(code) });
+  });
+
+  app.post('/api/siri/inbox/:code/ack', (req, res) => {
+    const code = sanitizeSyncCode(String(req.params.code || ''));
+    if (!code) {
+      res.status(400).json({ ok: false, error: 'Invalid Siri Link Code format.' });
+      return;
+    }
+    const clearAll = Boolean(req.body?.clearAll);
+    const itemIds = Array.isArray(req.body?.itemIds)
+      ? req.body.itemIds.map((id: unknown) => String(id))
+      : [];
+
+    const existing = readSiriInbox(code);
+    const remaining = clearAll
+      ? []
+      : existing.filter((item) => !itemIds.includes(item.id));
+
+    try {
+      writeSiriInbox(code, remaining);
+      res.json({ ok: true, remaining: remaining.length });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Could not update Siri inbox.' });
+    }
+  });
+
+  app.put('/api/siri/status/:code', (req, res) => {
+    const code = sanitizeSyncCode(String(req.params.code || ''));
+    if (!code) {
+      res.status(400).json({ ok: false, error: 'Invalid Siri Link Code format.' });
+      return;
+    }
+
+    const status: StoredSiriStatus = {
+      updatedAt: new Date().toISOString(),
+      activeTasksCount: Math.max(0, Math.floor(Number(req.body?.activeTasksCount) || 0)),
+      dailyRemainingCount: Math.max(0, Math.floor(Number(req.body?.dailyRemainingCount) || 0)),
+      completedTodayCount: Math.max(0, Math.floor(Number(req.body?.completedTodayCount) || 0)),
+      nextTaskTitle: typeof req.body?.nextTaskTitle === 'string' ? req.body.nextTaskTitle.trim().slice(0, 120) : '',
+      nextStepLabel: typeof req.body?.nextStepLabel === 'string' ? req.body.nextStepLabel.trim().slice(0, 160) : '',
+      nextStepMinutes: Math.max(1, Math.min(180, Math.floor(Number(req.body?.nextStepMinutes) || 5))),
+    };
+
+    try {
+      writeJsonAtomic(getSiriStatusPath(code), status);
+      res.json({ ok: true, updatedAt: status.updatedAt });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Could not save reminder status.' });
+    }
+  });
+
+  const handleGetNextReminder = (rawCode: string, res: express.Response) => {
+    const code = sanitizeSyncCode(rawCode);
+    if (!code) {
+      res.status(400).json({
+        ok: false,
+        error: 'Invalid or missing Siri Link Code.',
+        spokenResponse: 'Missing Hearth link code.',
+      });
+      return;
+    }
+
+    const statusPath = getSiriStatusPath(code);
+    if (!fs.existsSync(statusPath)) {
+      res.json({
+        ok: true,
+        hasTasks: false,
+        activeTasksCount: 0,
+        completedTodayCount: 0,
+        title: 'Hearth · List Reminder',
+        message: 'Open Hearth once to sync your active list for background reminders.',
+        spokenResponse: 'Open Hearth once so I can read your active task list.',
+      });
+      return;
+    }
+
+    try {
+      const status = JSON.parse(fs.readFileSync(statusPath, 'utf-8')) as StoredSiriStatus;
+      if (status.activeTasksCount <= 0) {
+        const msg =
+          status.completedTodayCount > 0
+            ? `Your Hearth list is clear! You completed ${status.completedTodayCount} mini-tasks today.`
+            : 'Your Hearth list is clear right now.';
+        res.json({
+          ok: true,
+          hasTasks: false,
+          activeTasksCount: 0,
+          completedTodayCount: status.completedTodayCount,
+          title: 'Hearth · All Clear',
+          message: msg,
+          spokenResponse: msg,
+        });
+        return;
+      }
+
+      const progressPart =
+        status.completedTodayCount > 0
+          ? `You've finished ${status.completedTodayCount} mini-task${status.completedTodayCount === 1 ? '' : 's'} today. `
+          : '';
+      const countPart =
+        status.dailyRemainingCount > 0
+          ? `${status.dailyRemainingCount} daily priorit${status.dailyRemainingCount === 1 ? 'y' : 'ies'} (${status.activeTasksCount} total) left.`
+          : `${status.activeTasksCount} task${status.activeTasksCount === 1 ? '' : 's'} left on your list.`;
+      const nextPart = status.nextStepLabel
+        ? ` Next mini-task: "${status.nextStepLabel}" (${status.nextStepMinutes}m).`
+        : status.nextTaskTitle
+        ? ` Next task: "${status.nextTaskTitle}".`
+        : '';
+
+      const message = `${progressPart}${countPart}${nextPart}`;
+      const spokenResponse = status.nextStepLabel
+        ? `${progressPart}${countPart} Your next mini-task is ${status.nextStepLabel}, about ${status.nextStepMinutes} minutes. Complete it to unlock 3 history of science facts.`
+        : `${progressPart}${countPart} Open Hearth for your next mini-task.`;
+
+      res.json({
+        ok: true,
+        hasTasks: true,
+        activeTasksCount: status.activeTasksCount,
+        completedTodayCount: status.completedTodayCount,
+        title: `Hearth · ${status.activeTasksCount} left on your list`,
+        message,
+        spokenResponse,
+      });
+    } catch {
+      res.status(500).json({
+        ok: false,
+        error: 'Could not read saved reminder status.',
+        spokenResponse: 'Sorry, Hearth could not read your reminder status right now.',
+      });
+    }
+  };
+
+  app.get('/api/siri/next-reminder', (req, res) => {
+    handleGetNextReminder(String(req.query?.code ?? ''), res);
+  });
+
+  app.get('/api/siri/next-reminder/:code', (req, res) => {
+    handleGetNextReminder(String(req.params.code || ''), res);
+  });
+
+  // ============================================================================
+  // AI History of Science Facts Reward Generator
+  // ============================================================================
+  app.post('/api/ai/science-facts', async (req, res) => {
+    const excludeTitles = Array.isArray(req.body?.excludeTitles)
+      ? req.body.excludeTitles.map((t: unknown) => String(t).trim()).filter(Boolean).slice(0, 30)
+      : [];
+    const completedStep =
+      typeof req.body?.completedStep === 'string' ? req.body.completedStep.trim().slice(0, 120) : '';
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'Gemini API key is not configured. Using curated History of Science facts deck.',
+      });
+      return;
+    }
+
+    try {
+      const avoidLine =
+        excludeTitles.length > 0
+          ? `\nAvoid repeating these titles or topics: ${excludeTitles.join(', ')}.`
+          : '';
+      const stepLine = completedStep
+        ? `\nThe user just completed this mini-task: "${completedStep}".`
+        : '';
+
       const response = await withRetry(() =>
         ai.models.generateContent({
           model: MODEL_NAME,
-          contents: `Brain dump from user:\n"""\n${dumpText}\n"""\n\nOpen Daily Priority slots right now: ${remainingDailySlots} (cap: ${dailyCap}). Extract clear tasks with tiny starter micro-steps, energy tags, optional gentle due dates, and recurrence if mentioned.`,
+          contents: `Share exactly 3 fascinating, historically accurate History of Science facts from 3 different scientific disciplines as a small reward.${stepLine}${avoidLine}`,
           config: {
             thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             systemInstruction:
-              'You are a warm, grounded ADHD executive-function organizer inside a calm task & focus app called Hearth. ' +
-              'Turn messy thoughts into clear, concrete, calm tasks. Rules: ' +
-              '1. Create 1 to 6 distinct tasks depending on how many items are in the dump. ' +
-              '2. Category assignment: assign "project" to a dreaded, overdue, or large multi-step task (at most 1 big project per dump); assign "daily" to urgent or high-impact tasks today (respecting the remaining daily slots count); assign "later" to smaller errands or later items. ' +
-              '3. Break EVERY task into 2 to 5 concrete, non-overwhelming micro-steps (2 to 10 minutes each). The very first micro-step MUST be an ultra-low-friction starter action (e.g., "Open the document and write a rough title"). ' +
-              '4. Tag energyLevel as "low" (easy/quick/fog-friendly), "steady" (moderate focus), or "high" (deep focus or dreaded). ' +
-              '5. If the user mentions a deadline or time (e.g. "by 4pm", "Thursday", "tomorrow"), put a short calm label in dueLabel (e.g., "Today · 4pm" or "Thursday"); otherwise empty string. ' +
-              '6. Set timeBlock to "morning", "afternoon", "evening", or "anytime". Set recurrence to "daily", "weekdays", "weekly", or "none" if repeating is mentioned. ' +
-              '7. Use plain, practical everyday phrasing—no gamification, XP, or roleplay language. ' +
-              '8. Provide a short, compassionate 1-sentence encouragement note.',
+              'You are a knowledgeable, engaging science historian. Return exactly 3 accurate, verified History of Science milestones from 3 distinct fields chosen from: Physics, Astronomy, Biology, Chemistry, Medicine, Computing, Earth & Space, Mathematics. Keep each fact concise (1 to 2 crisp sentences, engaging, free of myths or exaggerations).',
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
               properties: {
-                encouragement: {
-                  type: Type.STRING,
-                  description: 'One calm, supportive sentence acknowledging the brain dump.',
-                },
-                tasks: {
+                facts: {
                   type: Type.ARRAY,
                   items: {
                     type: Type.OBJECT,
                     properties: {
-                      title: { type: Type.STRING, description: 'Clear, concise task title.' },
-                      notes: { type: Type.STRING, description: 'Optional brief context or gentle tip.' },
-                      category: {
+                      year: { type: Type.STRING, description: 'Year or approximate date, e.g., "1898" or "c. 240 BCE".' },
+                      field: {
                         type: Type.STRING,
-                        description: 'Must be exactly one of: daily, project, later',
+                        description:
+                          'Must be one of: Physics, Astronomy, Biology, Chemistry, Medicine, Computing, Earth & Space, Mathematics',
                       },
-                      energyLevel: {
-                        type: Type.STRING,
-                        description: 'Must be one of: low, steady, high',
-                      },
-                      dueLabel: {
-                        type: Type.STRING,
-                        description: 'Optional short deadline label like "Today 4pm" or empty string.',
-                      },
-                      timeBlock: {
-                        type: Type.STRING,
-                        description: 'One of: anytime, morning, afternoon, evening',
-                      },
-                      recurrence: {
-                        type: Type.STRING,
-                        description: 'One of: none, daily, weekdays, weekly',
-                      },
-                      estimatedMinutes: {
-                        type: Type.INTEGER,
-                        description: 'Total estimated minutes across all micro-steps.',
-                      },
-                      microSteps: {
-                        type: Type.ARRAY,
-                        items: {
-                          type: Type.OBJECT,
-                          properties: {
-                            label: { type: Type.STRING, description: 'Tiny concrete action step.' },
-                            minutes: { type: Type.INTEGER, description: 'Estimated minutes (1-15).' },
-                          },
-                          required: ['label', 'minutes'],
-                        },
-                      },
+                      title: { type: Type.STRING, description: 'Short engaging headline (3-8 words).' },
+                      fact: { type: Type.STRING, description: '1-2 clear, accurate sentences.' },
                     },
-                    required: ['title', 'category', 'estimatedMinutes', 'microSteps'],
+                    required: ['year', 'field', 'title', 'fact'],
                   },
                 },
               },
-              required: ['encouragement', 'tasks'],
+              required: ['facts'],
             },
           },
         })
@@ -272,70 +817,40 @@ async function createServer() {
 
       const rawText = (response.text ?? '').trim();
       if (!rawText) {
-        res.status(502).json({ error: 'Received an empty response from the AI service. Please try again.' });
+        res.status(502).json({ error: 'Received an empty response from the AI service.' });
         return;
       }
 
       const parsed = JSON.parse(rawText);
-      const tasks = Array.isArray(parsed.tasks)
-        ? parsed.tasks.map((t: Record<string, unknown>) => {
-            const rawCat = String(t.category ?? 'later').toLowerCase();
-            const category =
-              rawCat === 'daily' || rawCat === 'project' || rawCat === 'later'
-                ? rawCat
-                : rawCat === 'boss'
-                ? 'project'
-                : 'later';
-            const rawEnergy = String(t.energyLevel ?? 'steady').toLowerCase();
-            const energyLevel =
-              rawEnergy === 'low' || rawEnergy === 'steady' || rawEnergy === 'high' ? rawEnergy : 'steady';
-            const rawTimeBlock = String(t.timeBlock ?? 'anytime').toLowerCase();
-            const timeBlock =
-              rawTimeBlock === 'morning' ||
-              rawTimeBlock === 'afternoon' ||
-              rawTimeBlock === 'evening' ||
-              rawTimeBlock === 'anytime'
-                ? rawTimeBlock
-                : 'anytime';
-            const rawRec = String(t.recurrence ?? 'none').toLowerCase();
-            const recurrence =
-              rawRec === 'daily' || rawRec === 'weekdays' || rawRec === 'weekly' ? rawRec : 'none';
+      const validFields = new Set([
+        'Physics',
+        'Astronomy',
+        'Biology',
+        'Chemistry',
+        'Medicine',
+        'Computing',
+        'Earth & Space',
+        'Mathematics',
+      ]);
 
-            const microSteps = Array.isArray(t.microSteps)
-              ? t.microSteps
-                  .map((s: Record<string, unknown>) => ({
-                    label: String(s.label ?? '').trim(),
-                    minutes: Math.max(1, Math.min(30, Number(s.minutes) || 5)),
-                  }))
-                  .filter((s: { label: string }) => s.label.length > 0)
-              : [];
-
-            const totalStepMins = microSteps.reduce((acc: number, s: { minutes: number }) => acc + s.minutes, 0);
-
-            return {
-              title: String(t.title ?? 'Untitled Task').trim(),
-              notes: typeof t.notes === 'string' ? t.notes.trim() : '',
-              category,
-              energyLevel,
-              dueLabel: typeof t.dueLabel === 'string' ? t.dueLabel.trim().slice(0, 40) : '',
-              timeBlock,
-              recurrence,
-              estimatedMinutes: Math.max(2, Math.min(180, totalStepMins || Number(t.estimatedMinutes) || 15)),
-              microSteps:
-                microSteps.length > 0
-                  ? microSteps
-                  : [{ label: 'Spend 2 minutes opening what you need to begin', minutes: 2 }],
-            };
-          })
+      const facts = Array.isArray(parsed.facts)
+        ? parsed.facts
+            .slice(0, 3)
+            .map((f: Record<string, unknown>) => ({
+              year: String(f.year ?? 'History').trim(),
+              field: validFields.has(String(f.field ?? '')) ? String(f.field) : 'Physics',
+              title: String(f.title ?? 'Scientific Discovery').trim(),
+              fact: String(f.fact ?? '').trim(),
+            }))
+            .filter((f: { fact: string }) => f.fact.length > 0)
         : [];
 
-      res.json({
-        encouragement:
-          typeof parsed.encouragement === 'string' && parsed.encouragement.trim()
-            ? parsed.encouragement.trim()
-            : 'Everything is out of your head and sorted into small, doable steps.',
-        tasks,
-      });
+      if (facts.length < 3) {
+        res.status(502).json({ error: 'AI returned fewer than 3 facts.' });
+        return;
+      }
+
+      res.json({ facts });
     } catch (err: unknown) {
       const formatted = formatGeminiError(err);
       res.status(formatted.status).json({ error: formatted.message });

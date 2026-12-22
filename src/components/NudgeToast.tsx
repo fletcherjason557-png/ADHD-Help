@@ -1,5 +1,16 @@
 import { useEffect, useState } from 'react';
-import { ArrowDown, Bell, CheckCircle2, Clock, RotateCcw, Scissors, Timer, X } from 'lucide-react';
+import {
+  ArrowDown,
+  Bell,
+  CheckCircle2,
+  Clock,
+  ListChecks,
+  RotateCcw,
+  Scissors,
+  SlidersHorizontal,
+  Timer,
+  X,
+} from 'lucide-react';
 import type { ActiveNudge, UndoAction } from '../types';
 
 interface NudgeToastProps {
@@ -10,6 +21,7 @@ interface NudgeToastProps {
   onShrinkStep?: (taskId: string, stepId: string) => void;
   onMoveToLater?: (taskId: string) => void;
   onUndo?: (action: UndoAction) => void;
+  onOpenSettings?: () => void;
 }
 
 export function NudgeToast({
@@ -20,6 +32,7 @@ export function NudgeToast({
   onShrinkStep,
   onMoveToLater,
   onUndo,
+  onOpenSettings,
 }: NudgeToastProps) {
   const [hovered, setHovered] = useState(false);
 
@@ -35,6 +48,7 @@ export function NudgeToast({
   if (!nudge) return null;
 
   const isPassive = nudge.kind === 'done' || nudge.kind === 'info';
+  const isListReminder = nudge.kind === 'list-reminder';
 
   return (
     <div
@@ -47,10 +61,20 @@ export function NudgeToast({
       <div className="flex items-start gap-3">
         <div
           className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
-            isPassive ? 'bg-sage-soft text-sage' : 'bg-linen text-sage-dark'
+            isPassive
+              ? 'bg-sage-soft text-sage'
+              : isListReminder
+              ? 'bg-ochre-soft text-ochre'
+              : 'bg-linen text-sage-dark'
           }`}
         >
-          {isPassive ? <CheckCircle2 className="w-4.5 h-4.5" /> : <Bell className="w-4.5 h-4.5" />}
+          {isPassive ? (
+            <CheckCircle2 className="w-4.5 h-4.5" />
+          ) : isListReminder ? (
+            <ListChecks className="w-4.5 h-4.5" />
+          ) : (
+            <Bell className="w-4.5 h-4.5" />
+          )}
         </div>
 
         <div className="flex-1 min-w-0">
@@ -86,7 +110,7 @@ export function NudgeToast({
             </div>
           )}
 
-          {/* Actionable Check-in / Idle Nudge Controls */}
+          {/* Actionable Check-in / Idle / List Reminder Controls */}
           {!isPassive && (
             <div className="flex flex-wrap items-center gap-2 mt-3">
               <button
@@ -137,6 +161,20 @@ export function NudgeToast({
                 <Clock className="w-3.5 h-3.5" />
                 <span>Snooze 15m</span>
               </button>
+
+              {isListReminder && onOpenSettings && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenSettings();
+                    onDismiss();
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium text-sage hover:text-sage-dark transition-colors whitespace-nowrap"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>Change frequency</span>
+                </button>
+              )}
             </div>
           )}
         </div>
