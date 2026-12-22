@@ -1,16 +1,22 @@
 {
   "name": "Hearth — ADHD Task & Focus Companion",
   "short_name": "Hearth",
-  "description": "A calm, ADHD-friendly task and focus companion with AI Brain Dump, Big Projects breakdown, visual focus timers, ambient soundscapes, and gentle nudges.",
+  "description": "A vivid, ADHD-friendly task and focus companion with AI Brain Dump, Siri driving shortcuts, deadlines, frequent stay-on-task nudges, visual focus timers, and History/Philosophy/Science rewards.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#F6F2EA",
-  "theme_color": "#3F6B54",
+  "background_color": "#F1F5FF",
+  "theme_color": "#2563EB",
   "icons": [
     {
       "src": "/icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
       "purpose": "any maskable"
     }
   ]

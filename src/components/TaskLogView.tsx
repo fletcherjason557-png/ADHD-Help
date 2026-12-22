@@ -11,6 +11,13 @@ import type {
   TimeBlock,
 } from '../types';
 import { ROUTINE_TEMPLATES, isStaleLaterTask } from '../lib/store';
+import {
+  fromDateTimeLocalInput,
+  getDeadlineUrgencyScore,
+  getQuickDeadlineIso,
+  toDateTimeLocalInput,
+} from '../lib/dates';
+import { useMinuteNow } from '../lib/useMinuteNow';
 import { TaskCard } from './TaskCard';
 
 interface TaskLogViewProps {
@@ -27,9 +34,7 @@ interface TaskLogViewProps {
   onAddStep: (taskId: string, label: string, minutes: number) => void;
   onUpdateTask: (
     taskId: string,
-    patch: Partial<
-      Pick<Task, 'title' | 'notes' | 'dueLabel' | 'dueDate' | 'recurrence' | 'energyLevel' | 'timeBlock'>
-    >
+    patch: Partial<Pick<Task, 'title' | 'notes' | 'dueLabel' | 'dueAt' | 'recurrence' | 'energyLevel' | 'timeBlock'>>
   ) => void;
   onUpdateStep: (taskId: string, stepId: string, label: string, minutes: number) => void;
   onDeleteStep: (taskId: string, stepId: string) => void;
@@ -45,13 +50,7 @@ interface TaskLogViewProps {
     notes: string,
     category: TaskCategory,
     steps: string[],
-    meta?: {
-      dueLabel?: string;
-      dueDate?: string;
-      recurrence?: RecurrenceRule;
-      energyLevel?: EnergyLevel;
-      timeBlock?: TimeBlock;
-    }
+    meta?: { dueLabel?: string; dueAt?: string; recurrence?: RecurrenceRule; energyLevel?: EnergyLevel; timeBlock?: TimeBlock }
   ) => void;
   onAddRoutineTemplate: (template: RoutineTemplate) => void;
   onOpenBrainDump: () => void;
@@ -89,7 +88,7 @@ export function TaskLogView({
 }: TaskLogViewProps) {
   const [filter, setFilter] = useState<LogFilter>('all');
   const [energyFilter, setEnergyFilter] = useState<EnergyFilter>('all');
-  const [sortBy, setSortBy] = useState<SortMode>('recent');
+  const [sortBy, setSortBy] = useState<'default' | 'due' | 'shortest'>('default');
   const [searchQuery, setSearchQuery] = useState('');
   const [showManualForm, setShowManualForm] = useState(false);
   const [showRoutines, setShowRoutines] = useState(false);
@@ -101,13 +100,13 @@ export function TaskLogView({
   const [energyLevel, setEnergyLevel] = useState<EnergyLevel>('steady');
   const [recurrence, setRecurrence] = useState<RecurrenceRule>('none');
   const [timeBlock, setTimeBlock] = useState<TimeBlock>('anytime');
-  const [dueDate, setDueDate] = useState('');
-  const [dueLabel, setDueLabel] = useState('');
+  const [dueAtInput, setDueAtInput] = useState('');
   const [stepsText, setStepsText] = useState('');
 
+  const nowMs = useMinuteNow();
   const staleLaterTasks = useMemo(
-    () => tasks.filter((t) => isStaleLaterTask(t)),
-    [tasks]
+    () => tasks.filter((t) => isStaleLaterTask(t, nowMs)),
+    [tasks, nowMs]
   );
 
   const filteredTasks = useMemo(() => {
@@ -132,17 +131,19 @@ export function TaskLogView({
 
     if (sortBy === 'due') {
       return [...list].sort((a, b) => {
-        if (a.dueDate && b.dueDate) return a.dueDate.localeCompare(b.dueDate);
-        if (a.dueDate) return -1;
-        if (b.dueDate) return 1;
-        return b.createdAt.localeCompare(a.createdAt);
+        const sa = getDeadlineUrgencyScore(a, nowMs);
+        const sb = getDeadlineUrgencyScore(b, nowMs);
+        if (sa !== sb) return sa - sb;
+        const ta = a.dueAt ? new Date(a.dueAt).getTime() : Number.POSITIVE_INFINITY;
+        const tb = b.dueAt ? new Date(b.dueAt).getTime() : Number.POSITIVE_INFINITY;
+        return ta - tb;
       });
     }
     if (sortBy === 'shortest') {
       return [...list].sort((a, b) => a.estimatedMinutes - b.estimatedMinutes);
     }
     return list;
-  }, [tasks, filter, energyFilter, searchQuery, sortBy]);
+  }, [tasks, filter, energyFilter, searchQuery, sortBy, nowMs]);
 
   const handleManualSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -161,14 +162,12 @@ export function TaskLogView({
         energyLevel,
         recurrence,
         timeBlock,
-        dueDate: dueDate || undefined,
-        dueLabel: dueLabel.trim() || undefined,
+        dueAt: fromDateTimeLocalInput(dueAtInput),
       }
     );
     setTitle('');
     setNotes('');
-    setDueDate('');
-    setDueLabel('');
+    setDueAtInput('');
     setRecurrence('none');
     setTimeBlock('anytime');
     setEnergyLevel('steady');
@@ -409,31 +408,49 @@ export function TaskLogView({
               </select>
             </div>
 
-            <div>
-              <label htmlFor="manual-task-due-date" className="block text-xs font-medium text-umber mb-1.5">
-                Target date
+            <div className="sm:col-span-2 lg:col-span-4 space-y-1.5">
+              <label htmlFor="manual-task-due" className="block text-xs font-medium text-umber">
+                Complete by (date &amp; time, optional)
               </label>
-              <input
-                id="manual-task-due-date"
-                type="date"
-                value={dueDate}
-                onChange={(e) => setDueDate(e.target.value)}
-                className="w-full px-3 py-2.5 text-sm bg-cream border border-stone-border rounded-lg text-ink"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="manual-task-due" className="block text-xs font-medium text-umber mb-1.5">
-                Time / note
-              </label>
-              <input
-                id="manual-task-due"
-                type="text"
-                value={dueLabel}
-                onChange={(e) => setDueLabel(e.target.value)}
-                placeholder="e.g., 4pm"
-                className="w-full px-3 py-2.5 text-sm bg-cream border border-stone-border rounded-lg text-ink"
-              />
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  id="manual-task-due"
+                  type="datetime-local"
+                  value={dueAtInput}
+                  onChange={(e) => setDueAtInput(e.target.value)}
+                  className="flex-1 min-w-[200px] px-3.5 py-2 text-sm font-mono bg-cream border border-stone-border rounded-lg text-ink"
+                />
+                <button
+                  type="button"
+                  onClick={() => setDueAtInput(toDateTimeLocalInput(getQuickDeadlineIso('today-5pm')))}
+                  className="px-2.5 py-2 rounded-lg bg-linen text-xs font-medium text-ink hover:bg-sage-soft hover:text-sage-dark whitespace-nowrap"
+                >
+                  Today 17:00
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDueAtInput(toDateTimeLocalInput(getQuickDeadlineIso('tomorrow-noon')))}
+                  className="px-2.5 py-2 rounded-lg bg-linen text-xs font-medium text-ink hover:bg-sage-soft hover:text-sage-dark whitespace-nowrap"
+                >
+                  Tomorrow 12:00
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDueAtInput(toDateTimeLocalInput(getQuickDeadlineIso('in-3-days')))}
+                  className="px-2.5 py-2 rounded-lg bg-linen text-xs font-medium text-ink hover:bg-sage-soft hover:text-sage-dark whitespace-nowrap"
+                >
+                  +3 days
+                </button>
+                {dueAtInput && (
+                  <button
+                    type="button"
+                    onClick={() => setDueAtInput('')}
+                    className="px-2 py-2 text-xs text-umber hover:text-clay whitespace-nowrap"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 
@@ -517,7 +534,7 @@ export function TaskLogView({
           </div>
         </div>
 
-        {/* Energy Filter Chips & Sort Mode */}
+        {/* Energy & Sort Filter Chips */}
         <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-umber mr-1">Energy:</span>
@@ -543,19 +560,40 @@ export function TaskLogView({
           </div>
 
           <div className="flex items-center gap-1.5">
-            <label htmlFor="task-log-sort" className="text-umber">
-              Sort:
-            </label>
-            <select
-              id="task-log-sort"
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as SortMode)}
-              className="px-2.5 py-1 rounded-md border border-stone-border bg-paper text-ink text-xs font-medium"
+            <span className="text-umber">Sort:</span>
+            <button
+              type="button"
+              onClick={() => setSortBy('default')}
+              className={`px-2.5 py-1 rounded-md border transition-colors ${
+                sortBy === 'default'
+                  ? 'bg-sage-soft border-sage/40 text-sage-dark font-semibold'
+                  : 'bg-paper border-stone-border text-umber hover:text-ink'
+              }`}
             >
-              <option value="recent">Recent</option>
-              <option value="due">Due Date</option>
-              <option value="shortest">Shortest First</option>
-            </select>
+              Default
+            </button>
+            <button
+              type="button"
+              onClick={() => setSortBy('due')}
+              className={`px-2.5 py-1 rounded-md border transition-colors ${
+                sortBy === 'due'
+                  ? 'bg-clay-soft border-clay/40 text-clay-dark font-semibold'
+                  : 'bg-paper border-stone-border text-umber hover:text-ink'
+              }`}
+            >
+              Soonest Due
+            </button>
+            <button
+              type="button"
+              onClick={() => setSortBy('shortest')}
+              className={`px-2.5 py-1 rounded-md border transition-colors ${
+                sortBy === 'shortest'
+                  ? 'bg-ochre-soft border-ochre/40 text-ochre font-semibold'
+                  : 'bg-paper border-stone-border text-umber hover:text-ink'
+              }`}
+            >
+              Shortest First
+            </button>
           </div>
         </div>
       </div>

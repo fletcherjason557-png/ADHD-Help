@@ -5,21 +5,62 @@
   --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
-  --color-cream: #F6F2EA;
-  --color-paper: #FBF9F5;
-  --color-linen: #EFE9DD;
-  --color-stone-border: #E2D9C9;
-  --color-stone-strong: #CEC3B0;
-  --color-ink: #26211C;
-  --color-umber: #6A6055;
-  --color-sage: #3F6B54;
-  --color-sage-dark: #2E523F;
-  --color-sage-soft: #E7F0EA;
-  --color-clay: #B95D3B;
-  --color-clay-dark: #97482B;
-  --color-clay-soft: #F7EAE4;
-  --color-ochre: #B58124;
-  --color-ochre-soft: #F6EFE0;
+  /* Default: Electric Cobalt & Vivid Coral */
+  --color-cream: #F1F5FF;
+  --color-paper: #FFFFFF;
+  --color-linen: #E2E9FF;
+  --color-stone-border: #C7D4F8;
+  --color-stone-strong: #8CA5F2;
+  --color-ink: #0F172A;
+  --color-umber: #475569;
+  --color-sage: #2563EB;
+  --color-sage-dark: #1D4ED8;
+  --color-sage-soft: #DBEAFE;
+  --color-clay: #F43F5E;
+  --color-clay-dark: #BE123C;
+  --color-clay-soft: #FFE4E6;
+  --color-ochre: #D97706;
+  --color-ochre-soft: #FEF3C7;
+}
+
+/* Midnight Neon (High-Contrast OLED Dark) */
+:root[data-theme="midnight"] {
+  --color-cream: #0A0F1F;
+  --color-paper: #131B32;
+  --color-linen: #1E2A4A;
+  --color-stone-border: #2E3F6B;
+  --color-stone-strong: #4A629E;
+  --color-ink: #F8FAFC;
+  --color-umber: #94A3B8;
+  --color-sage: #6366F1;
+  --color-sage-dark: #818CF8;
+  --color-sage-soft: #1E2554;
+  --color-clay: #F43F5E;
+  --color-clay-dark: #FDA4AF;
+  --color-clay-soft: #3D1224;
+  --color-ochre: #F59E0B;
+  --color-ochre-soft: #3B2808;
+  color-scheme: dark;
+}
+
+/* Emerald & Magenta */
+:root[data-theme="emerald"] {
+  --color-cream: #ECFDF5;
+  --color-paper: #FFFFFF;
+  --color-linen: #D1FAE5;
+  --color-stone-border: #A7F3D0;
+  --color-stone-strong: #34D399;
+  --color-ink: #06281E;
+  --color-umber: #335C4F;
+  --color-sage: #059669;
+  --color-sage-dark: #047857;
+  --color-sage-soft: #D1FAE5;
+  --color-clay: #DB2777;
+  --color-clay-dark: #9D174D;
+  --color-clay-soft: #FCE7F3;
+  --color-ochre: #EA580C;
+  --color-ochre-soft: #FFEDD5;
+  color-scheme: light;
 }
 
 @layer base {
@@ -30,6 +71,8 @@
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    overscroll-behavior-y: none;
+    -webkit-tap-highlight-color: transparent;
   }
 
   h1,
@@ -46,6 +89,16 @@
   textarea,
   select {
     outline-color: var(--color-sage);
+    touch-action: manipulation;
+  }
+}
+
+/* Prevent iOS Safari auto-zoom when focusing form inputs */
+@media (max-width: 768px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  select,
+  textarea {
+    font-size: 16px !important;
   }
 }
 

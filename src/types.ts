@@ -16,6 +16,12 @@ export type StuckReason = 'too_big' | 'unclear' | 'dreading' | 'boring';
 
 export type ViewTab = 'today' | 'projects' | 'tasks' | 'focus' | 'settings';
 
+export type ColorTheme = 'cobalt' | 'midnight' | 'emerald';
+
+export type RewardTopicMode = 'balanced' | 'science' | 'history' | 'philosophy';
+
+export type RewardCategory = 'History' | 'Philosophy' | 'Science';
+
 export interface MicroStep {
   id: string;
   label: string;
@@ -40,7 +46,7 @@ export interface Task {
   energyLevel?: EnergyLevel;
   recurrence?: RecurrenceRule;
   dueLabel?: string;
-  dueDate?: string; // ISO YYYY-MM-DD for structured sorting & calm urgency cues
+  dueAt?: string;
   timeBlock?: TimeBlock;
   actualMinutesSpent?: number;
 }
@@ -86,7 +92,58 @@ export interface UserProfile {
   breakMenu: string[];
   todayLog: TodayLogEntry[];
   calibrationSamples: CalibrationSample[];
+  savedSparks: ScienceFact[];
   completionHistory: CompletionEvent[];
+}
+
+export type ScienceFactField =
+  | 'Physics'
+  | 'Astronomy'
+  | 'Biology'
+  | 'Chemistry'
+  | 'Medicine'
+  | 'Computing'
+  | 'Earth & Space'
+  | 'Mathematics';
+
+export interface ScienceFact {
+  id: string;
+  year: string;
+  field: string;
+  category?: RewardCategory;
+  title: string;
+  fact: string;
+  source?: 'curated' | 'ai';
+}
+
+export interface ScienceRewardState {
+  id: string;
+  stepLabel: string;
+  taskTitle: string;
+  completedWholeTask: boolean;
+  facts: ScienceFact[];
+  undoAction?: UndoAction;
+}
+
+export interface SiriInboxItem {
+  id: string;
+  createdAt: string;
+  rawText: string;
+  encouragement: string;
+  spokenResponse: string;
+  usedFallback: boolean;
+  tasks: Array<{
+    title: string;
+    notes: string;
+    category: TaskCategory;
+    energyLevel: EnergyLevel;
+    dueLabel: string;
+    dueAt?: string;
+    timeBlock: TimeBlock;
+    recurrence: RecurrenceRule;
+    estimatedMinutes: number;
+    microSteps: { label: string; minutes: number }[];
+  }>;
 }
 
 export interface NudgeSettings {
@@ -101,6 +158,19 @@ export interface NudgeSettings {
   quietEndHour: number;
   ambientSound: AmbientSound;
   ambientVolume: number;
+  listReminderEnabled: boolean;
+  listReminderFrequencyMinutes: number;
+  listReminderOnlyWhenTasksRemain: boolean;
+  speakReminders: boolean;
+  siriCode: string;
+  siriAutoImport: boolean;
+  scienceFactRewardsEnabled: boolean;
+  colorTheme: ColorTheme;
+  stayOnTaskEnabled: boolean;
+  stayOnTaskIntervalMinutes: number;
+  restartReminderEnabled: boolean;
+  restartReminderMinutes: number;
+  rewardTopicMode: RewardTopicMode;
   autoSyncEnabled: boolean;
 }
 
@@ -118,7 +188,7 @@ export interface UndoAction {
 
 export interface ActiveNudge {
   id: string;
-  kind: 'checkin' | 'idle' | 'done' | 'info';
+  kind: 'checkin' | 'idle' | 'done' | 'info' | 'list-reminder' | 'stay-on-task' | 'restart';
   title: string;
   message: string;
   taskId?: string;
@@ -150,6 +220,7 @@ export interface FocusState {
   activeBreakActivity?: string;
   awaitingCheckIn?: boolean;
   lastCompletedMinutes?: number;
+  quietSprint?: boolean;
   intention?: string;
   afterReward?: string;
 }
@@ -164,7 +235,7 @@ export interface BrainDumpDraftTask {
   energyLevel: EnergyLevel;
   recurrence: RecurrenceRule;
   dueLabel: string;
-  dueDate?: string;
+  dueAt?: string;
   timeBlock: TimeBlock;
   microSteps: { id: string; label: string; minutes: number }[];
 }

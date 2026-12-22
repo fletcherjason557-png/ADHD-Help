@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  BellOff,
   Bookmark,
   Check,
   Coffee,
@@ -15,6 +16,7 @@ import {
   Volume2,
   VolumeX,
   Waves,
+  Zap,
 } from 'lucide-react';
 import type {
   AmbientSound,
@@ -36,6 +38,8 @@ interface FocusSanctuaryViewProps {
   ambientSound: AmbientSound;
   ambientVolume: number;
   isAmbientPlaying: boolean;
+  stayOnTaskEnabled: boolean;
+  stayOnTaskIntervalMinutes: number;
   shrinkingStepId: string | null;
   shrinkError: ShrinkErrorState | null;
   onToggleRun: () => void;
@@ -49,6 +53,7 @@ interface FocusSanctuaryViewProps {
   onSetAfterReward: (reward: string) => void;
   onSaveResumeNote: (taskId: string, note: string) => void;
   onToggleZenMode: () => void;
+  onToggleQuietSprint: () => void;
   onSelectTaskStep: (taskId: string, stepId?: string) => void;
   onCompleteCurrentStep: (taskId: string, stepId: string, actualMinutes?: number) => void;
   onShrinkStep: (taskId: string, stepId: string) => void;
@@ -60,6 +65,7 @@ interface FocusSanctuaryViewProps {
   onChangeChimeStyle: (style: ChimeStyle) => void;
   onChangeAmbientSound: (sound: AmbientSound) => void;
   onChangeAmbientVolume: (volume: number) => void;
+  onChangeStayOnTask: (enabled: boolean, intervalMinutes?: number) => void;
 }
 
 const PRESETS = [
@@ -87,6 +93,8 @@ export function FocusSanctuaryView({
   ambientSound,
   ambientVolume,
   isAmbientPlaying,
+  stayOnTaskEnabled,
+  stayOnTaskIntervalMinutes,
   shrinkingStepId,
   shrinkError,
   onToggleRun,
@@ -100,6 +108,7 @@ export function FocusSanctuaryView({
   onSetAfterReward,
   onSaveResumeNote,
   onToggleZenMode,
+  onToggleQuietSprint,
   onSelectTaskStep,
   onCompleteCurrentStep,
   onShrinkStep,
@@ -111,6 +120,7 @@ export function FocusSanctuaryView({
   onChangeChimeStyle,
   onChangeAmbientSound,
   onChangeAmbientVolume,
+  onChangeStayOnTask,
 }: FocusSanctuaryViewProps) {
   const [customMins, setCustomMins] = useState('');
   const [distractionText, setDistractionText] = useState('');
@@ -297,7 +307,7 @@ export function FocusSanctuaryView({
                 cy="130"
                 r={radius}
                 fill="none"
-                stroke="#EFE9DD"
+                stroke="var(--color-linen)"
                 strokeWidth="12"
               />
               <circle
@@ -305,7 +315,13 @@ export function FocusSanctuaryView({
                 cy="130"
                 r={radius}
                 fill="none"
-                stroke={isBreak ? '#B58124' : isFinalStretch ? '#B95D3B' : '#3F6B54'}
+                stroke={
+                  isBreak
+                    ? 'var(--color-ochre)'
+                    : isFinalStretch
+                    ? 'var(--color-clay)'
+                    : 'var(--color-sage)'
+                }
                 strokeWidth="12"
                 strokeLinecap="round"
                 strokeDasharray={circumference}
@@ -402,9 +418,68 @@ export function FocusSanctuaryView({
             )}
           </div>
 
-          {/* Pre-Session Intention & After-Block Reward Pairing (Dopamine Bridge) */}
+          {/* Inline Stay-On-Task Pulse Quick Selector + Quiet Sprint Toggle */}
+          {!isBreak && (
+            <div className="mt-5 pt-4 border-t border-stone-border/70 w-full space-y-2 text-xs">
+              <div className="flex flex-wrap items-center justify-center gap-1.5">
+                <span className="inline-flex items-center gap-1 text-umber font-medium mr-1">
+                  <Zap className="w-3.5 h-3.5 text-sage" />
+                  <span>Stay-on-task pulse:</span>
+                </span>
+                {[
+                  { label: 'Off', enabled: false, mins: stayOnTaskIntervalMinutes },
+                  { label: '2m', enabled: true, mins: 2 },
+                  { label: '5m', enabled: true, mins: 5 },
+                  { label: '10m', enabled: true, mins: 10 },
+                  { label: '15m', enabled: true, mins: 15 },
+                ].map((opt) => {
+                  const active = opt.enabled
+                    ? stayOnTaskEnabled && stayOnTaskIntervalMinutes === opt.mins
+                    : !stayOnTaskEnabled;
+                  return (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      onClick={() => onChangeStayOnTask(opt.enabled, opt.enabled ? opt.mins : undefined)}
+                      className={`px-2.5 py-1 rounded-md border font-mono text-[11px] font-semibold transition-colors ${
+                        active
+                          ? 'bg-sage text-white border-sage'
+                          : 'bg-cream border-stone-border text-umber hover:text-ink'
+                      } ${focus.quietSprint ? 'opacity-55' : ''}`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+
+                <span className="hidden sm:inline text-stone-strong px-0.5" aria-hidden="true">|</span>
+
+                <button
+                  type="button"
+                  onClick={onToggleQuietSprint}
+                  aria-pressed={Boolean(focus.quietSprint)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                    focus.quietSprint
+                      ? 'bg-ochre-soft text-ochre border-ochre/40'
+                      : 'bg-cream border-stone-border text-umber hover:text-ink'
+                  }`}
+                >
+                  <BellOff className="w-3 h-3" />
+                  <span>{focus.quietSprint ? 'Quiet Sprint On' : 'Quiet Sprint'}</span>
+                </button>
+              </div>
+
+              {focus.quietSprint && (
+                <p className="text-[11px] text-ochre font-medium" role="status">
+                  Stay-on-task pings are muted for this sprint only (your global setting stays unchanged).
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Pre-Session Intention & After-Block Reward Pairing */}
           {!isBreak && focus.remainingSeconds > 0 && (
-            <div className="w-full mt-7 pt-5 border-t border-stone-border/80 text-left space-y-3">
+            <div className="w-full mt-5 pt-5 border-t border-stone-border/80 text-left space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label

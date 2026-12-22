@@ -71,7 +71,7 @@ export function Sidebar({
   return (
     <>
       {/* Desktop Fixed Sidebar */}
-      <aside className="hidden lg:block w-[264px] shrink-0 h-screen sticky top-0">
+      <aside className="hidden lg:block w-[264px] shrink-0 h-dvh sticky top-0">
         <div className="flex flex-col h-full bg-paper border-r border-stone-border">
           {/* Brand Header */}
           <div className="flex items-center px-6 h-16 border-b border-stone-border shrink-0">
@@ -183,7 +183,7 @@ export function Sidebar({
       {/* Persistent Mobile Bottom Navigation Bar (single navigation surface on mobile) */}
       <nav
         aria-label="Mobile navigation"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-paper/95 backdrop-blur-sm border-t border-stone-border px-2 py-1.5 grid grid-cols-5 gap-1"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-paper/95 backdrop-blur-sm border-t border-stone-border px-2 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] grid grid-cols-5 gap-1"
       >
         {navItems.map((item) => {
           const Icon = item.icon;
@@ -194,7 +194,7 @@ export function Sidebar({
               type="button"
               onClick={() => onSelectTab(item.id)}
               aria-current={isActive ? 'page' : undefined}
-              className={`flex flex-col items-center justify-center py-1.5 px-1 rounded-lg transition-colors ${
+              className={`min-h-[44px] flex flex-col items-center justify-center py-1.5 px-1 rounded-lg transition-colors ${
                 isActive ? 'bg-sage-soft text-sage-dark' : 'text-umber hover:text-ink'
               }`}
             >

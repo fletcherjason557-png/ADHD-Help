@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Car,
   Check,
   Loader2,
   Mic,
@@ -18,10 +19,17 @@ import type {
   TimeBlock,
 } from '../types';
 import { buildOfflineBrainDumpDrafts, makeId } from '../lib/store';
+import { fromDateTimeLocalInput, toDateTimeLocalInput } from '../lib/dates';
 
 interface BrainDumpModalProps {
   isOpen: boolean;
   autoStartVoice?: boolean;
+  initialText?: string;
+  autoAnalyzeOnOpen?: boolean;
+  autoOrganizeVoiceDefault?: boolean;
+  initialDrafts?: BrainDumpDraftTask[];
+  initialEncouragement?: string | null;
+  onOpenSiriSetup?: () => void;
   activeDailyCount: number;
   dailyCap: number;
   onClose: () => void;
@@ -37,15 +45,14 @@ const EXAMPLE_DUMP =
 
 function pickSupportedAudioMime(): string {
   if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
-    return 'audio/webm';
+    return 'audio/mp4';
   }
-  const candidates = [
-    'audio/webm;codecs=opus',
-    'audio/webm',
-    'audio/mp4',
-    'audio/ogg;codecs=opus',
-    'audio/ogg',
-  ];
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  const isSafariOrIos =
+    /iPad|iPhone|iPod/.test(ua) || (/Safari/.test(ua) && !/Chrome|Chromium|Edg/.test(ua));
+  const candidates = isSafariOrIos
+    ? ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg']
+    : ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/ogg'];
   for (const candidate of candidates) {
     if (MediaRecorder.isTypeSupported(candidate)) {
       return candidate;
@@ -76,6 +83,12 @@ function formatRecordingDuration(seconds: number): string {
 export function BrainDumpModal({
   isOpen,
   autoStartVoice = false,
+  initialText = '',
+  autoAnalyzeOnOpen = false,
+  autoOrganizeVoiceDefault = false,
+  initialDrafts,
+  initialEncouragement = null,
+  onOpenSiriSetup,
   activeDailyCount,
   dailyCap,
   onClose,
@@ -109,6 +122,7 @@ export function BrainDumpModal({
   const audioCtxRef = useRef<AudioContext | null>(null);
   const animFrameRef = useRef<number | null>(null);
   const autoVoiceTriggeredRef = useRef(false);
+  const openInitAppliedRef = useRef(false);
   const dumpTextRef = useRef(dumpText);
   dumpTextRef.current = dumpText;
 
@@ -324,6 +338,9 @@ export function BrainDumpModal({
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (AudioCtx) {
         const audioCtx = new AudioCtx();
+        if (audioCtx.state === 'suspended') {
+          void audioCtx.resume().catch(() => {});
+        }
         audioCtxRef.current = audioCtx;
         const source = audioCtx.createMediaStreamSource(stream);
         const analyser = audioCtx.createAnalyser();
@@ -368,14 +385,53 @@ export function BrainDumpModal({
   }, []);
 
   useEffect(() => {
-    if (isOpen && autoStartVoice && !autoVoiceTriggeredRef.current && drafts.length === 0) {
+    if (!isOpen) {
+      openInitAppliedRef.current = false;
+      autoVoiceTriggeredRef.current = false;
+      return;
+    }
+
+    if (!openInitAppliedRef.current) {
+      openInitAppliedRef.current = true;
+      if (autoOrganizeVoiceDefault) {
+        setAutoOrganizeVoice(true);
+      }
+      if (initialDrafts && initialDrafts.length > 0) {
+        setDrafts(initialDrafts);
+        setEncouragement(initialEncouragement);
+        setError(null);
+      } else if (initialText.trim()) {
+        const cleaned = initialText.trim();
+        setDumpText(cleaned);
+        setError(null);
+        setVoiceNote(null);
+        if (autoAnalyzeOnOpen) {
+          void runAnalyzeWithText(cleaned);
+        }
+      }
+    }
+
+    if (
+      autoStartVoice &&
+      !autoVoiceTriggeredRef.current &&
+      (!initialDrafts || initialDrafts.length === 0) &&
+      drafts.length === 0
+    ) {
       autoVoiceTriggeredRef.current = true;
       void handleStartRecording();
     }
-    if (!isOpen) {
-      autoVoiceTriggeredRef.current = false;
-    }
-  }, [isOpen, autoStartVoice, drafts.length, handleStartRecording]);
+  }, [
+    isOpen,
+    autoStartVoice,
+    autoOrganizeVoiceDefault,
+    autoAnalyzeOnOpen,
+    initialText,
+    initialDrafts,
+    initialEncouragement,
+    drafts.length,
+    handleStartRecording,
+    runAnalyzeWithText,
+  ]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -500,17 +556,34 @@ export function BrainDumpModal({
               Type or speak messy thoughts—get calm priorities, energy tags, due times, and tiny 2–10m steps.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              if (isRecording) cancelVoiceRecording();
-              onClose();
-            }}
-            aria-label="Close Brain Dump"
-            className="p-2 -mr-2 rounded-lg text-umber hover:text-ink hover:bg-linen transition-colors"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {onOpenSiriSetup && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (isRecording) cancelVoiceRecording();
+                  onClose();
+                  onOpenSiriSetup();
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-stone-strong text-ink hover:bg-linen transition-colors whitespace-nowrap"
+              >
+                <Car className="w-3.5 h-3.5 text-sage" />
+                <span className="hidden sm:inline">Hey Siri / Driving</span>
+                <span className="sm:hidden">Siri</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                if (isRecording) cancelVoiceRecording();
+                onClose();
+              }}
+              aria-label="Close Brain Dump"
+              className="p-2 -mr-2 rounded-lg text-umber hover:text-ink hover:bg-linen transition-colors"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Scrollable Body */}
@@ -840,21 +913,21 @@ export function BrainDumpModal({
                             <option value="weekly">Weekly</option>
                           </select>
                           <input
-                            type="date"
-                            value={draft.dueDate ?? ''}
-                            onChange={(e) =>
-                              updateDraftField(draft.tempId, 'dueDate', e.target.value || undefined)
-                            }
-                            aria-label="Target due date"
-                            className="px-2 py-1 text-[11px] bg-paper border border-stone-border rounded-md text-ink"
-                          />
-                          <input
                             type="text"
                             value={draft.dueLabel}
                             onChange={(e) => updateDraftField(draft.tempId, 'dueLabel', e.target.value)}
                             placeholder="Time / note..."
                             aria-label="Due label"
                             className="w-24 px-2 py-1 text-[11px] bg-paper border border-stone-border rounded-md text-ink"
+                          />
+                          <input
+                            type="datetime-local"
+                            value={toDateTimeLocalInput(draft.dueAt)}
+                            onChange={(e) =>
+                              updateDraftField(draft.tempId, 'dueAt', fromDateTimeLocalInput(e.target.value))
+                            }
+                            aria-label="Complete by date and time"
+                            className="px-2 py-1 text-[11px] font-mono bg-paper border border-stone-border rounded-md text-ink"
                           />
                         </div>
 

@@ -8,6 +8,11 @@ import type {
   Task,
   TaskCategory,
 } from '../types';
+import {
+  fromDateTimeLocalInput,
+  getQuickDeadlineIso,
+  toDateTimeLocalInput,
+} from '../lib/dates';
 import { ProjectPanel } from './ProjectPanel';
 
 interface ProjectsViewProps {
@@ -23,9 +28,7 @@ interface ProjectsViewProps {
   onAddStep: (taskId: string, label: string, minutes: number) => void;
   onUpdateTask: (
     taskId: string,
-    patch: Partial<
-      Pick<Task, 'title' | 'notes' | 'dueLabel' | 'dueDate' | 'recurrence' | 'energyLevel' | 'timeBlock'>
-    >
+    patch: Partial<Pick<Task, 'title' | 'notes' | 'dueLabel' | 'dueAt' | 'recurrence' | 'energyLevel' | 'timeBlock'>>
   ) => void;
   onUpdateStep: (taskId: string, stepId: string, label: string, minutes: number) => void;
   onDeleteStep: (taskId: string, stepId: string) => void;
@@ -37,7 +40,7 @@ interface ProjectsViewProps {
     title: string,
     notes: string,
     steps: string[],
-    meta?: { dueLabel?: string; dueDate?: string; recurrence?: RecurrenceRule; energyLevel?: EnergyLevel }
+    meta?: { dueLabel?: string; dueAt?: string; recurrence?: RecurrenceRule; energyLevel?: EnergyLevel }
   ) => void;
 }
 
@@ -64,8 +67,7 @@ export function ProjectsView({
   const [showForm, setShowForm] = useState(false);
   const [title, setTitle] = useState('');
   const [notes, setNotes] = useState('');
-  const [dueDate, setDueDate] = useState('');
-  const [dueLabel, setDueLabel] = useState('');
+  const [dueAtInput, setDueAtInput] = useState('');
   const [recurrence, setRecurrence] = useState<RecurrenceRule>('none');
   const [stepsRaw, setStepsRaw] = useState('');
 
@@ -86,8 +88,7 @@ export function ProjectsView({
         ? steps
         : ['Spend 2 minutes opening the files or gathering what you need', 'Complete the first small section'],
       {
-        dueDate: dueDate || undefined,
-        dueLabel: dueLabel.trim() || undefined,
+        dueAt: fromDateTimeLocalInput(dueAtInput),
         recurrence,
         energyLevel: 'high',
       }
@@ -95,8 +96,7 @@ export function ProjectsView({
 
     setTitle('');
     setNotes('');
-    setDueDate('');
-    setDueLabel('');
+    setDueAtInput('');
     setRecurrence('none');
     setStepsRaw('');
     setShowForm(false);
@@ -166,32 +166,50 @@ export function ProjectsView({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div>
-              <label htmlFor="project-due-date" className="block text-xs font-medium text-umber mb-1.5">
-                Target date (optional)
-              </label>
-              <input
-                id="project-due-date"
-                type="date"
-                value={dueDate}
-                onChange={(e) => setDueDate(e.target.value)}
-                className="w-full px-3.5 py-2.5 text-sm bg-cream border border-stone-border rounded-lg text-ink"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="project-due" className="block text-xs font-medium text-umber mb-1.5">
-                Time / note (optional)
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <label htmlFor="project-due" className="block text-xs font-medium text-umber">
+                Complete by (date &amp; time, optional)
               </label>
               <input
                 id="project-due"
-                type="text"
-                value={dueLabel}
-                onChange={(e) => setDueLabel(e.target.value)}
-                placeholder="e.g., by 5pm"
-                className="w-full px-3.5 py-2.5 text-sm bg-cream border border-stone-border rounded-lg text-ink"
+                type="datetime-local"
+                value={dueAtInput}
+                onChange={(e) => setDueAtInput(e.target.value)}
+                className="w-full px-3.5 py-2.5 text-sm font-mono bg-cream border border-stone-border rounded-lg text-ink"
               />
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setDueAtInput(toDateTimeLocalInput(getQuickDeadlineIso('today-5pm')))}
+                  className="px-2 py-0.5 rounded bg-linen text-ink hover:bg-sage-soft hover:text-sage-dark font-medium"
+                >
+                  Today 17:00
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDueAtInput(toDateTimeLocalInput(getQuickDeadlineIso('tomorrow-noon')))}
+                  className="px-2 py-0.5 rounded bg-linen text-ink hover:bg-sage-soft hover:text-sage-dark font-medium"
+                >
+                  Tomorrow 12:00
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDueAtInput(toDateTimeLocalInput(getQuickDeadlineIso('in-3-days')))}
+                  className="px-2 py-0.5 rounded bg-linen text-ink hover:bg-sage-soft hover:text-sage-dark font-medium"
+                >
+                  +3 days
+                </button>
+                {dueAtInput && (
+                  <button
+                    type="button"
+                    onClick={() => setDueAtInput('')}
+                    className="px-1.5 py-0.5 text-umber hover:text-clay"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
             </div>
 
             <div>
