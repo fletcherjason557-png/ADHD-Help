@@ -67,6 +67,14 @@ export interface CalibrationSample {
   at: string;
 }
 
+export interface CompletionEvent {
+  id: string;
+  date: string; // YYYY-MM-DD
+  hour: number; // 0-23
+  minutes: number;
+  kind: 'step' | 'sprint';
+}
+
 export interface UserProfile {
   name: string;
   focusMinutesToday: number;
@@ -85,6 +93,7 @@ export interface UserProfile {
   todayLog: TodayLogEntry[];
   calibrationSamples: CalibrationSample[];
   savedSparks: ScienceFact[];
+  completionHistory: CompletionEvent[];
 }
 
 export type ScienceFactField =
@@ -162,6 +171,7 @@ export interface NudgeSettings {
   restartReminderEnabled: boolean;
   restartReminderMinutes: number;
   rewardTopicMode: RewardTopicMode;
+  autoSyncEnabled: boolean;
 }
 
 export interface UndoAction {
@@ -173,6 +183,7 @@ export interface UndoAction {
   wasTaskCompleted?: boolean;
   wasProjectCompleted?: boolean;
   logEntryId?: string;
+  historyEventId?: string;
 }
 
 export interface ActiveNudge {
@@ -191,6 +202,7 @@ export interface ShrinkErrorState {
   taskId: string;
   stepId: string;
   message: string;
+  reason?: StuckReason;
 }
 
 export interface FocusState {
@@ -209,6 +221,8 @@ export interface FocusState {
   awaitingCheckIn?: boolean;
   lastCompletedMinutes?: number;
   quietSprint?: boolean;
+  intention?: string;
+  afterReward?: string;
 }
 
 export interface BrainDumpDraftTask {

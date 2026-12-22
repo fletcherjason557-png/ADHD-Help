@@ -11,7 +11,32 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const MODEL_NAME = process.env.GEMINI_MODEL || 'gemini-4-hydrogen';
-const SYNC_DIR = path.resolve(__dirname, '.hearthquest-sync');
+const SYNC_DIR = process.env.SYNC_DATA_DIR
+  ? path.resolve(process.env.SYNC_DATA_DIR)
+  : path.resolve(__dirname, '.hearthquest-sync');
+
+// Simple in-memory sliding-window rate limiter for /api/sync/* to block brute-force enumeration
+const syncRateBuckets = new Map<string, { count: number; resetAt: number }>();
+const SYNC_RATE_LIMIT = 30;
+const SYNC_RATE_WINDOW_MS = 60_000;
+
+function checkSyncRateLimit(req: express.Request, res: express.Response): boolean {
+  const ip = req.ip || req.socket.remoteAddress || 'unknown';
+  const now = Date.now();
+  const bucket = syncRateBuckets.get(ip);
+  if (!bucket || now > bucket.resetAt) {
+    syncRateBuckets.set(ip, { count: 1, resetAt: now + SYNC_RATE_WINDOW_MS });
+    return true;
+  }
+  if (bucket.count >= SYNC_RATE_LIMIT) {
+    res.status(429).json({
+      error: 'Too many sync requests from this device. Please wait a minute and try again.',
+    });
+    return false;
+  }
+  bucket.count += 1;
+  return true;
+}
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -88,6 +113,14 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
 }
 
 function sanitizeSyncCode(raw: string): string | null {
+  const cleaned = raw.trim().toLowerCase();
+  if (!/^[a-z0-9-]{8,64}$/.test(cleaned)) {
+    return null;
+  }
+  return cleaned;
+}
+
+function sanitizeSiriCode(raw: string): string | null {
   const cleaned = raw.trim().toLowerCase();
   if (!/^[a-z0-9-]{4,48}$/.test(cleaned)) {
     return null;
@@ -415,22 +448,31 @@ async function createServer() {
   app.use(express.json({ limit: '15mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, model: MODEL_NAME });
+    res.json({
+      ok: true,
+      model: MODEL_NAME,
+      persistentSyncDirConfigured: Boolean(process.env.SYNC_DATA_DIR),
+    });
   });
 
   // ============================================================================
-  // Optional Cross-Device Sync Vault (stores encrypted/serialized snapshots)
+  // Hardened Cross-Device Sync Vault (rate-limited + optimistic conflict checks)
   // ============================================================================
   app.put('/api/sync/:code', (req, res) => {
+    if (!checkSyncRateLimit(req, res)) return;
+
     const code = sanitizeSyncCode(String(req.params.code || ''));
     if (!code) {
       res.status(400).json({
-        error: 'Sync Code must be 4–48 lowercase letters, numbers, or hyphens (e.g. sage-lantern-4821).',
+        error: 'Sync Code must be 8–64 lowercase letters, numbers, or hyphens (e.g. sage-lantern-a4f8c1d2).',
       });
       return;
     }
 
     const payload = typeof req.body?.payload === 'string' ? req.body.payload : '';
+    const expectedUpdatedAt =
+      typeof req.body?.expectedUpdatedAt === 'string' ? req.body.expectedUpdatedAt.trim() : '';
+
     if (!payload || payload.length > 2_000_000) {
       res.status(400).json({ error: 'Sync snapshot is empty or exceeds size limit.' });
       return;
@@ -438,8 +480,25 @@ async function createServer() {
 
     try {
       fs.mkdirSync(SYNC_DIR, { recursive: true });
-      const updatedAt = new Date().toISOString();
       const target = path.join(SYNC_DIR, `${code}.json`);
+
+      // Optimistic concurrency check prevents silently overwriting newer device edits
+      if (expectedUpdatedAt && fs.existsSync(target)) {
+        try {
+          const existing = JSON.parse(fs.readFileSync(target, 'utf-8')) as { updatedAt?: string };
+          if (existing.updatedAt && existing.updatedAt > expectedUpdatedAt) {
+            res.status(409).json({
+              error: 'Another device saved a newer snapshot. Pull the latest version first, or click Force Save.',
+              serverUpdatedAt: existing.updatedAt,
+            });
+            return;
+          }
+        } catch {
+          // Ignore unreadable existing file
+        }
+      }
+
+      const updatedAt = new Date().toISOString();
       const temp = path.join(SYNC_DIR, `${code}.${Date.now()}.tmp`);
       fs.writeFileSync(temp, JSON.stringify({ updatedAt, payload }), 'utf-8');
       fs.renameSync(temp, target);
@@ -450,9 +509,11 @@ async function createServer() {
   });
 
   app.get('/api/sync/:code', (req, res) => {
+    if (!checkSyncRateLimit(req, res)) return;
+
     const code = sanitizeSyncCode(String(req.params.code || ''));
     if (!code) {
-      res.status(400).json({ error: 'Invalid Sync Code format.' });
+      res.status(400).json({ error: 'Invalid Sync Code format (must be 8–64 chars).' });
       return;
     }
 
@@ -475,7 +536,7 @@ async function createServer() {
   });
 
   // ============================================================================
-  // AI Brain Dump
+  // AI Brain Dump (now extracts structured ISO dueDate alongside dueLabel)
   // ============================================================================
   app.post('/api/ai/brain-dump', async (req, res) => {
     const dumpText = typeof req.body?.dumpText === 'string' ? req.body.dumpText.trim() : '';
@@ -500,7 +561,7 @@ async function createServer() {
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
-        error: 'Gemini API key is not configured. Please check Settings > Secrets, or add tasks manually.',
+        error: 'Gemini API key is not configured. Use Organize Locally below, or add tasks manually.',
       });
       return;
     }
@@ -519,7 +580,7 @@ async function createServer() {
   // ============================================================================
   app.post('/api/siri/brain-dump', async (req, res) => {
     const rawCode = String(req.body?.code ?? req.body?.syncCode ?? req.query?.code ?? '');
-    const code = sanitizeSyncCode(rawCode);
+    const code = sanitizeSiriCode(rawCode);
     const dumpText = String(
       req.body?.text ?? req.body?.dumpText ?? req.body?.spokenText ?? req.query?.text ?? ''
     ).trim();
@@ -605,7 +666,7 @@ async function createServer() {
   });
 
   app.get('/api/siri/inbox/:code', (req, res) => {
-    const code = sanitizeSyncCode(String(req.params.code || ''));
+    const code = sanitizeSiriCode(String(req.params.code || ''));
     if (!code) {
       res.status(400).json({ ok: false, error: 'Invalid Siri Link Code format.' });
       return;
@@ -614,7 +675,7 @@ async function createServer() {
   });
 
   app.post('/api/siri/inbox/:code/ack', (req, res) => {
-    const code = sanitizeSyncCode(String(req.params.code || ''));
+    const code = sanitizeSiriCode(String(req.params.code || ''));
     if (!code) {
       res.status(400).json({ ok: false, error: 'Invalid Siri Link Code format.' });
       return;
@@ -638,7 +699,7 @@ async function createServer() {
   });
 
   app.put('/api/siri/status/:code', (req, res) => {
-    const code = sanitizeSyncCode(String(req.params.code || ''));
+    const code = sanitizeSiriCode(String(req.params.code || ''));
     if (!code) {
       res.status(400).json({ ok: false, error: 'Invalid Siri Link Code format.' });
       return;
@@ -663,7 +724,7 @@ async function createServer() {
   });
 
   const handleGetNextReminder = (rawCode: string, res: express.Response) => {
-    const code = sanitizeSyncCode(rawCode);
+    const code = sanitizeSiriCode(rawCode);
     if (!code) {
       res.status(400).json({
         ok: false,
@@ -888,7 +949,7 @@ async function createServer() {
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
-        error: 'Gemini API key is not configured. Please check Settings > Secrets.',
+        error: 'Gemini API key is not configured. Use the local breakdown option or edit manually.',
       });
       return;
     }
@@ -948,7 +1009,7 @@ async function createServer() {
   });
 
   // ============================================================================
-  // AI "I'm Stuck" Rescue (handles unclear, dreading, boring, or too_big)
+  // AI "I'm Stuck" Rescue
   // ============================================================================
   app.post('/api/ai/stuck-rescue', async (req, res) => {
     const taskTitle = typeof req.body?.taskTitle === 'string' ? req.body.taskTitle.trim() : '';
@@ -965,7 +1026,7 @@ async function createServer() {
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
-        error: 'Gemini API key is not configured. Please check Settings > Secrets.',
+        error: 'Gemini API key is not configured. Use the local breakdown option below.',
       });
       return;
     }

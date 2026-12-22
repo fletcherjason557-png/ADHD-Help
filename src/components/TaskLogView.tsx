@@ -29,6 +29,7 @@ interface TaskLogViewProps {
   onToggleStep: (taskId: string, stepId: string) => void;
   onShrinkStep: (taskId: string, stepId: string) => void;
   onStuckRescue: (taskId: string, stepId: string, reason: StuckReason) => void;
+  onApplyLocalShrink: (taskId: string, stepId: string, reason?: StuckReason) => void;
   onQuickSprint: (taskId: string, stepId: string, minutes: number, modeLabel?: string) => void;
   onAddStep: (taskId: string, label: string, minutes: number) => void;
   onUpdateTask: (
@@ -37,7 +38,7 @@ interface TaskLogViewProps {
   ) => void;
   onUpdateStep: (taskId: string, stepId: string, label: string, minutes: number) => void;
   onDeleteStep: (taskId: string, stepId: string) => void;
-  onMoveStepToTop: (taskId: string, stepId: string) => void;
+  onMoveStep: (taskId: string, stepId: string, direction: 'up' | 'down' | 'top') => void;
   onStartFocus: (taskId: string, stepId?: string) => void;
   onChangeCategory: (taskId: string, newCategory: TaskCategory) => void;
   onSwapIntoDaily: (promoteId: string, demoteDailyId: string) => void;
@@ -57,6 +58,7 @@ interface TaskLogViewProps {
 
 type LogFilter = 'all' | 'daily' | 'project' | 'later' | 'completed';
 type EnergyFilter = 'all' | EnergyLevel;
+type SortMode = 'recent' | 'due' | 'shortest';
 
 export function TaskLogView({
   tasks,
@@ -67,12 +69,13 @@ export function TaskLogView({
   onToggleStep,
   onShrinkStep,
   onStuckRescue,
+  onApplyLocalShrink,
   onQuickSprint,
   onAddStep,
   onUpdateTask,
   onUpdateStep,
   onDeleteStep,
-  onMoveStepToTop,
+  onMoveStep,
   onStartFocus,
   onChangeCategory,
   onSwapIntoDaily,
@@ -85,7 +88,7 @@ export function TaskLogView({
 }: TaskLogViewProps) {
   const [filter, setFilter] = useState<LogFilter>('all');
   const [energyFilter, setEnergyFilter] = useState<EnergyFilter>('all');
-  const [sortBy, setSortBy] = useState<'default' | 'due'>('default');
+  const [sortBy, setSortBy] = useState<'default' | 'due' | 'shortest'>('default');
   const [searchQuery, setSearchQuery] = useState('');
   const [showManualForm, setShowManualForm] = useState(false);
   const [showRoutines, setShowRoutines] = useState(false);
@@ -135,6 +138,9 @@ export function TaskLogView({
         const tb = b.dueAt ? new Date(b.dueAt).getTime() : Number.POSITIVE_INFINITY;
         return ta - tb;
       });
+    }
+    if (sortBy === 'shortest') {
+      return [...list].sort((a, b) => a.estimatedMinutes - b.estimatedMinutes);
     }
     return list;
   }, [tasks, filter, energyFilter, searchQuery, sortBy, nowMs]);
@@ -351,7 +357,7 @@ export function TaskLogView({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
             <div>
               <label htmlFor="manual-task-timeblock" className="block text-xs font-medium text-umber mb-1.5">
                 Time of Day
@@ -577,6 +583,17 @@ export function TaskLogView({
             >
               Soonest Due
             </button>
+            <button
+              type="button"
+              onClick={() => setSortBy('shortest')}
+              className={`px-2.5 py-1 rounded-md border transition-colors ${
+                sortBy === 'shortest'
+                  ? 'bg-ochre-soft border-ochre/40 text-ochre font-semibold'
+                  : 'bg-paper border-stone-border text-umber hover:text-ink'
+              }`}
+            >
+              Shortest First
+            </button>
           </div>
         </div>
       </div>
@@ -632,12 +649,13 @@ export function TaskLogView({
               onToggleStep={onToggleStep}
               onShrinkStep={onShrinkStep}
               onStuckRescue={onStuckRescue}
+              onApplyLocalShrink={onApplyLocalShrink}
               onQuickSprint={onQuickSprint}
               onAddStep={onAddStep}
               onUpdateTask={onUpdateTask}
               onUpdateStep={onUpdateStep}
               onDeleteStep={onDeleteStep}
-              onMoveStepToTop={onMoveStepToTop}
+              onMoveStep={onMoveStep}
               onStartFocus={onStartFocus}
               onChangeCategory={onChangeCategory}
               onSwapIntoDaily={onSwapIntoDaily}

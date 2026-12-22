@@ -23,6 +23,7 @@ interface ProjectsViewProps {
   onToggleStep: (taskId: string, stepId: string) => void;
   onShrinkStep: (taskId: string, stepId: string) => void;
   onStuckRescue: (taskId: string, stepId: string, reason: StuckReason) => void;
+  onApplyLocalShrink: (taskId: string, stepId: string, reason?: StuckReason) => void;
   onQuickSprint: (taskId: string, stepId: string, minutes: number, modeLabel?: string) => void;
   onAddStep: (taskId: string, label: string, minutes: number) => void;
   onUpdateTask: (
@@ -31,7 +32,7 @@ interface ProjectsViewProps {
   ) => void;
   onUpdateStep: (taskId: string, stepId: string, label: string, minutes: number) => void;
   onDeleteStep: (taskId: string, stepId: string) => void;
-  onMoveStepToTop: (taskId: string, stepId: string) => void;
+  onMoveStep: (taskId: string, stepId: string, direction: 'up' | 'down' | 'top') => void;
   onChangeCategory: (taskId: string, newCategory: TaskCategory) => void;
   onDeleteTask: (taskId: string) => void;
   onStartFocus: (taskId: string, stepId?: string) => void;
@@ -51,12 +52,13 @@ export function ProjectsView({
   onToggleStep,
   onShrinkStep,
   onStuckRescue,
+  onApplyLocalShrink,
   onQuickSprint,
   onAddStep,
   onUpdateTask,
   onUpdateStep,
   onDeleteStep,
-  onMoveStepToTop,
+  onMoveStep,
   onChangeCategory,
   onDeleteTask,
   onStartFocus,
@@ -279,12 +281,13 @@ export function ProjectsView({
               onToggleStep={onToggleStep}
               onShrinkStep={onShrinkStep}
               onStuckRescue={onStuckRescue}
+              onApplyLocalShrink={onApplyLocalShrink}
               onQuickSprint={onQuickSprint}
               onAddStep={onAddStep}
               onUpdateTask={onUpdateTask}
               onUpdateStep={onUpdateStep}
               onDeleteStep={onDeleteStep}
-              onMoveStepToTop={onMoveStepToTop}
+              onMoveStep={onMoveStep}
               onChangeCategory={onChangeCategory}
               onDeleteTask={onDeleteTask}
               onStartFocus={onStartFocus}

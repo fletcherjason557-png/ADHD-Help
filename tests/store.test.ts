@@ -2,10 +2,13 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   buildOfflineBrainDumpDrafts,
+  buildOfflineShrinkSteps,
   createInitialState,
+  getWeeklyAndChronotypeInsights,
   normalizeAppState,
   rolloverStateForToday,
 } from '../src/lib/store';
+import { generateSyncCode } from '../src/lib/sync';
 
 describe('store state management', () => {
   it('migrates legacy/partial payloads safely and deduplicates savedSparks', () => {
@@ -53,6 +56,11 @@ describe('store state management', () => {
           title: 'Bad date task',
           dueAt: 'not-a-valid-date',
         },
+        {
+          id: 'legacy-3',
+          title: 'Legacy dueDate task',
+          dueDate: '2026-12-29',
+        },
       ],
       nudgeSettings: {
         listReminderFrequencyMinutes: 999,
@@ -72,10 +80,17 @@ describe('store state management', () => {
     assert.equal(migrated.tasks[0].category, 'project');
     assert.equal(migrated.tasks[0].dueAt, '2026-12-25T17:00:00.000Z');
     assert.equal(migrated.tasks[1].dueAt, undefined);
+    assert.ok(migrated.tasks[2].dueAt);
+    const migratedDue = new Date(migrated.tasks[2].dueAt!);
+    assert.equal(migratedDue.getFullYear(), 2026);
+    assert.equal(migratedDue.getMonth(), 11);
+    assert.equal(migratedDue.getDate(), 29);
+    assert.equal(migratedDue.getHours(), 17);
     assert.equal(migrated.nudgeSettings.listReminderFrequencyMinutes, 480);
     assert.equal(migrated.nudgeSettings.stayOnTaskIntervalMinutes, 1);
     assert.equal(migrated.nudgeSettings.restartReminderMinutes, 2);
     assert.equal(migrated.nudgeSettings.colorTheme, 'cobalt');
+    assert.equal(migrated.nudgeSettings.autoSyncEnabled, false);
   });
 
   it('resets completed recurring tasks and advances their dueAt during rollover', () => {
@@ -137,5 +152,44 @@ describe('store state management', () => {
     assert.equal(drafts[1].title, 'Reply to Sam by 4pm');
     assert.ok(drafts[1].dueAt);
     assert.equal(drafts[2].category, 'project');
+  });
+
+  it('computes 7-day weekly rhythm and chronotype peak focus window', () => {
+    const now = new Date(2026, 11, 22, 12, 0, 0);
+    const events = [
+      { id: '1', date: '2026-12-22', hour: 9, minutes: 5, kind: 'step' as const },
+      { id: '2', date: '2026-12-22', hour: 10, minutes: 15, kind: 'sprint' as const },
+      { id: '3', date: '2026-12-21', hour: 8, minutes: 5, kind: 'step' as const },
+      { id: '4', date: '2026-12-20', hour: 11, minutes: 10, kind: 'step' as const },
+      { id: '5', date: '2026-12-19', hour: 14, minutes: 5, kind: 'step' as const },
+    ];
+    const insights = getWeeklyAndChronotypeInsights(events, now);
+    assert.equal(insights.days.length, 7);
+    assert.equal(insights.days[6].date, '2026-12-22');
+    assert.equal(insights.days[6].steps, 1);
+    assert.equal(insights.days[6].focusMinutes, 15);
+    assert.ok(insights.peakWindow);
+    assert.match(insights.peakWindow.label, /Morning/);
+    assert.equal(insights.peakWindow.sharePct, 80);
+
+    // Fewer than 5 completions stays neutral with no peakWindow yet
+    const sparse = getWeeklyAndChronotypeInsights(events.slice(0, 2), now);
+    assert.equal(sparse.peakWindow, null);
+  });
+
+  it('builds tailored offline shrink fallback steps for stuck reasons', () => {
+    const unclear = buildOfflineShrinkSteps('Draft project brief', 'unclear');
+    const dreading = buildOfflineShrinkSteps('Reply to awkward email', 'dreading');
+    const tooBig = buildOfflineShrinkSteps('Organise entire garage', 'too_big');
+    assert.equal(unclear.length, 2);
+    assert.equal(dreading.length, 2);
+    assert.equal(tooBig.length, 3);
+  });
+
+  it('generates high-entropy word-word-8hex Sync Codes matching hardened server regex', () => {
+    const code = generateSyncCode();
+    assert.match(code, /^[a-z]+-[a-z]+-[0-9a-f]{8}$/);
+    assert.ok(code.length >= 8 && code.length <= 64);
+    assert.notEqual(code, generateSyncCode());
   });
 });

@@ -209,6 +209,7 @@ export function BrainDumpModal({
             energyLevel?: EnergyLevel;
             recurrence?: RecurrenceRule;
             dueLabel?: string;
+            dueDate?: string;
             timeBlock?: TimeBlock;
             microSteps: { label: string; minutes: number }[];
           }) => ({
@@ -221,6 +222,7 @@ export function BrainDumpModal({
             energyLevel: t.energyLevel || 'steady',
             recurrence: t.recurrence || 'none',
             dueLabel: t.dueLabel || '',
+            dueDate: t.dueDate || undefined,
             timeBlock: t.timeBlock || 'anytime',
             microSteps: t.microSteps.map((s) => ({
               id: makeId('dstep'),
@@ -760,6 +762,41 @@ export function BrainDumpModal({
                 </p>
               )}
 
+              {drafts.length >= 4 && (() => {
+                const dailyDraftCount = drafts.filter((d) => d.selected && d.category === 'daily').length;
+                const laterOrProjectCount = drafts.filter((d) => d.selected && d.category !== 'daily').length;
+                return (
+                  <div className="p-3.5 rounded-xl bg-ochre-soft/75 border border-ochre/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+                    <span className="text-ink leading-relaxed">
+                      <strong>Big capture ({drafts.length} tasks):</strong>{' '}
+                      {dailyDraftCount} going to Today, {laterOrProjectCount} to Later / Projects.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        let keptDaily = false;
+                        setDrafts((prev) =>
+                          prev.map((d) => {
+                            if (!d.selected) return d;
+                            if (!keptDaily && d.category === 'daily') {
+                              keptDaily = true;
+                              return d;
+                            }
+                            if (d.category === 'daily') {
+                              return { ...d, category: 'later' };
+                            }
+                            return d;
+                          })
+                        );
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-paper border border-stone-strong text-ink font-semibold hover:bg-linen whitespace-nowrap self-start sm:self-center shrink-0"
+                    >
+                      Keep top 1 in Today, move rest to Later
+                    </button>
+                  </div>
+                );
+              })()}
+
               <div className="flex items-center justify-between">
                 <p className="text-xs font-medium text-umber">
                   Review and tweak before adding to your list ({selectedCount} selected)
@@ -879,9 +916,9 @@ export function BrainDumpModal({
                             type="text"
                             value={draft.dueLabel}
                             onChange={(e) => updateDraftField(draft.tempId, 'dueLabel', e.target.value)}
-                            placeholder="Due note..."
+                            placeholder="Time / note..."
                             aria-label="Due label"
-                            className="w-28 px-2 py-1 text-[11px] bg-paper border border-stone-border rounded-md text-ink"
+                            className="w-24 px-2 py-1 text-[11px] bg-paper border border-stone-border rounded-md text-ink"
                           />
                           <input
                             type="datetime-local"

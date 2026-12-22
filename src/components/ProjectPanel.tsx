@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
-  ArrowUpToLine,
+  ArrowUp,
   Bookmark,
   CalendarClock,
   CalendarPlus,
@@ -46,6 +46,7 @@ interface ProjectPanelProps {
   onToggleStep: (taskId: string, stepId: string) => void;
   onShrinkStep: (taskId: string, stepId: string) => void;
   onStuckRescue: (taskId: string, stepId: string, reason: StuckReason) => void;
+  onApplyLocalShrink: (taskId: string, stepId: string, reason?: StuckReason) => void;
   onQuickSprint: (taskId: string, stepId: string, minutes: number, modeLabel?: string) => void;
   onAddStep: (taskId: string, label: string, minutes: number) => void;
   onUpdateTask: (
@@ -54,7 +55,7 @@ interface ProjectPanelProps {
   ) => void;
   onUpdateStep: (taskId: string, stepId: string, label: string, minutes: number) => void;
   onDeleteStep: (taskId: string, stepId: string) => void;
-  onMoveStepToTop: (taskId: string, stepId: string) => void;
+  onMoveStep: (taskId: string, stepId: string, direction: 'up' | 'down' | 'top') => void;
   onChangeCategory: (taskId: string, newCategory: TaskCategory) => void;
   onDeleteTask: (taskId: string) => void;
   onStartFocus: (taskId: string, stepId?: string) => void;
@@ -75,12 +76,13 @@ export function ProjectPanel({
   onToggleStep,
   onShrinkStep,
   onStuckRescue,
+  onApplyLocalShrink,
   onQuickSprint,
   onAddStep,
   onUpdateTask,
   onUpdateStep,
   onDeleteStep,
-  onMoveStepToTop,
+  onMoveStep,
   onChangeCategory,
   onDeleteTask,
   onStartFocus,
@@ -134,7 +136,7 @@ export function ProjectPanel({
   const nowMs = useMinuteNow();
   const dueBadge = formatDueBadge(project.dueAt, project.dueLabel, nowMs);
   const panelShrinkError =
-    shrinkError && shrinkError.taskId === project.id ? shrinkError.message : null;
+    shrinkError && shrinkError.taskId === project.id ? shrinkError : null;
 
   const visibleSteps = !expanded && nextStep ? [nextStep] : project.microSteps;
   const hiddenStepCount = Math.max(0, totalSteps - visibleSteps.length);
@@ -596,12 +598,23 @@ export function ProjectPanel({
                   {expanded && stepIndex > 0 && (
                     <button
                       type="button"
-                      onClick={() => onMoveStepToTop(project.id, step.id)}
-                      title="Move step to top"
-                      aria-label="Move step to top"
+                      onClick={() => onMoveStep(project.id, step.id, 'up')}
+                      title="Move step up"
+                      aria-label="Move step up"
                       className="p-1.5 rounded-md text-umber hover:text-ink hover:bg-linen transition-colors"
                     >
-                      <ArrowUpToLine className="w-3.5 h-3.5" />
+                      <ArrowUp className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  {expanded && stepIndex < project.microSteps.length - 1 && (
+                    <button
+                      type="button"
+                      onClick={() => onMoveStep(project.id, step.id, 'down')}
+                      title="Move step down"
+                      aria-label="Move step down"
+                      className="p-1.5 rounded-md text-umber hover:text-ink hover:bg-linen transition-colors"
+                    >
+                      <ArrowDown className="w-3.5 h-3.5" />
                     </button>
                   )}
                   {expanded && (
@@ -648,9 +661,21 @@ export function ProjectPanel({
       </div>
 
       {panelShrinkError && (
-        <p className="mt-2 text-xs text-clay font-medium" role="alert">
-          {panelShrinkError}
-        </p>
+        <div
+          className="mt-2.5 flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-clay-soft/50 border border-clay/25 text-xs"
+          role="alert"
+        >
+          <span className="text-clay-dark font-medium">{panelShrinkError.message}</span>
+          <button
+            type="button"
+            onClick={() =>
+              onApplyLocalShrink(project.id, panelShrinkError.stepId, panelShrinkError.reason)
+            }
+            className="px-2.5 py-1 rounded-md bg-paper border border-stone-strong text-ink font-semibold hover:bg-linen whitespace-nowrap"
+          >
+            Use local breakdown
+          </button>
+        </div>
       )}
 
       {/* Expand/Collapse + Add Step Footer */}

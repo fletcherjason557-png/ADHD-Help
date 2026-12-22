@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Compass, Palette, Sparkles } from 'lucide-react';
+import { Compass, Palette, Sparkles, WifiOff } from 'lucide-react';
 import type {
   ActiveNudge,
   AmbientSound,
@@ -24,6 +24,7 @@ import type {
   ViewTab,
 } from './types';
 import {
+  buildOfflineShrinkSteps,
   createInitialState,
   createSampleTasks,
   getTodayDateString,
@@ -42,6 +43,11 @@ import {
   savePersistedFocus,
   savePersistedState,
 } from './lib/store';
+import {
+  SyncConflictError,
+  loadSyncMeta,
+  pushSyncState,
+} from './lib/sync';
 import {
   acquireWakeLock,
   installIosAudioUnlock,
@@ -127,6 +133,11 @@ export default function App() {
 
   // Explicit session playback flag so browser autoplay blocks never leave UI lying about active sound
   const [isAmbientPlaying, setIsAmbientPlaying] = useState(false);
+  const [isOffline, setIsOffline] = useState(() =>
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
+  const [autoSyncStatus, setAutoSyncStatus] = useState<string | null>(null);
+  const autoSyncInitRef = useRef(false);
 
   const lastInteractionRef = useRef<number>(Date.now());
   const lastListReminderAtRef = useRef<number>(lastListReminderAt);
@@ -240,8 +251,60 @@ export default function App() {
     };
   }, [focus.isRunning, focus.mode, focus.remainingSeconds]);
 
-  // Keyboard shortcut: press 'b' outside inputs to launch AI Brain Dump
+  // Track network status for calm offline PWA indicator
   useEffect(() => {
+    const onOnline = () => setIsOffline(false);
+    const onOffline = () => setIsOffline(true);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  // Optional debounced background Auto-Sync (4s) for unencrypted Sync Codes
+  useEffect(() => {
+    if (!state.nudgeSettings.autoSyncEnabled) {
+      setAutoSyncStatus(null);
+      return;
+    }
+    if (!autoSyncInitRef.current) {
+      autoSyncInitRef.current = true;
+      return;
+    }
+    const meta = loadSyncMeta();
+    if (!meta.syncCode.trim() || meta.syncCode.trim().length < 8) return;
+
+    setAutoSyncStatus('Pending sync…');
+    const timer = window.setTimeout(() => {
+      setAutoSyncStatus('Syncing…');
+      pushSyncState(meta.syncCode, stateRef.current, '')
+        .then(() => {
+          setAutoSyncStatus('Auto-synced');
+        })
+        .catch((err) => {
+          if (err instanceof SyncConflictError) {
+            setAutoSyncStatus('Conflict — open Sync Vault');
+          } else {
+            setAutoSyncStatus('Sync paused (offline)');
+          }
+        });
+    }, 4000);
+
+    return () => window.clearTimeout(timer);
+  }, [state]);
+
+  // Global keyboard shortcuts outside text inputs (B, O, F, 1-5)
+  useEffect(() => {
+    const tabKeys: Record<string, ViewTab> = {
+      '1': 'today',
+      '2': 'projects',
+      '3': 'tasks',
+      '4': 'focus',
+      '5': 'settings',
+    };
+
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
@@ -252,10 +315,35 @@ export default function App() {
           target.tagName === 'SELECT' ||
           target.isContentEditable);
       if (isEditing || brainDumpOpen || windDownOpen) return;
-      if (e.key.toLowerCase() === 'b') {
+
+      const key = e.key.toLowerCase();
+      if (key === 'b') {
         e.preventDefault();
         setBrainDumpAutoVoice(false);
         setBrainDumpOpen(true);
+        return;
+      }
+      if (key === 'o') {
+        e.preventDefault();
+        setState((prev) => ({
+          ...prev,
+          profile: {
+            ...prev.profile,
+            oneThingMode: !prev.profile.oneThingMode,
+          },
+        }));
+        setActiveTab('today');
+        return;
+      }
+      if (key === 'f') {
+        e.preventDefault();
+        setActiveTab('focus');
+        return;
+      }
+      const nextTab = tabKeys[key];
+      if (nextTab) {
+        e.preventDefault();
+        setActiveTab(nextTab);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -1018,6 +1106,7 @@ export default function App() {
           );
         }
 
+        const completedNow = new Date();
         const nextProfile: UserProfile = {
           ...current.profile,
           focusMinutesToday: current.profile.focusMinutesToday + completedMins,
@@ -1028,10 +1117,20 @@ export default function App() {
               label: `Completed ${completedMins}-minute Focus Session`,
               kind: 'sprint' as const,
               minutes: completedMins,
-              at: new Date().toISOString(),
+              at: completedNow.toISOString(),
             },
             ...current.profile.todayLog,
           ].slice(0, 60),
+          completionHistory: [
+            ...current.profile.completionHistory,
+            {
+              id: makeId('hist'),
+              date: getTodayDateString(completedNow),
+              hour: completedNow.getHours(),
+              minutes: completedMins,
+              kind: 'sprint' as const,
+            },
+          ].slice(-200),
         };
 
         setState((prev) => ({ ...prev, profile: nextProfile }));
@@ -1124,6 +1223,20 @@ export default function App() {
         });
       }
 
+      let createdHistoryId: string | undefined;
+      const nextHistory = [...current.profile.completionHistory];
+      if (stepNowDone) {
+        const nowDate = new Date(nowIso);
+        createdHistoryId = makeId('hist');
+        nextHistory.push({
+          id: createdHistoryId,
+          date: getTodayDateString(nowDate),
+          hour: nowDate.getHours(),
+          minutes: actualMinutes ?? toggledStepEst,
+          kind: 'step',
+        });
+      }
+
       const nextProfile: UserProfile = {
         ...current.profile,
         stepsCompletedToday: Math.max(
@@ -1136,6 +1249,7 @@ export default function App() {
           (completedTask && (completedTask as Task).category === 'project' ? 1 : 0),
         todayLog: newLogEntries.slice(0, 60),
         calibrationSamples: newCalibration.slice(-30),
+        completionHistory: nextHistory.slice(-200),
       };
 
       setState({
@@ -1163,6 +1277,7 @@ export default function App() {
         wasTaskCompleted: Boolean(completedTask),
         wasProjectCompleted: Boolean(completedTask && (completedTask as Task).category === 'project'),
         logEntryId: createdLogId,
+        historyEventId: createdHistoryId,
       };
 
       if (stepNowDone && rewardEnabled) {
@@ -1291,6 +1406,7 @@ export default function App() {
             taskId,
             stepId,
             message: data?.error || 'Could not shrink that step right now.',
+            reason: 'too_big',
           });
           return;
         }
@@ -1309,6 +1425,7 @@ export default function App() {
             taskId,
             stepId,
             message: 'AI did not return smaller steps. Try editing the step manually.',
+            reason: 'too_big',
           });
           return;
         }
@@ -1333,6 +1450,7 @@ export default function App() {
           taskId,
           stepId,
           message: 'Network error while contacting AI step helper.',
+          reason: 'too_big',
         });
       } finally {
         setShrinkingStepId(null);
@@ -1367,6 +1485,7 @@ export default function App() {
             taskId,
             stepId,
             message: data?.error || 'Could not generate a stuck rescue right now.',
+            reason,
           });
           return;
         }
@@ -1419,10 +1538,46 @@ export default function App() {
           taskId,
           stepId,
           message: 'Network error while contacting AI rescue helper.',
+          reason,
         });
       } finally {
         setShrinkingStepId(null);
       }
+    },
+    [touchActivity]
+  );
+
+  const handleApplyLocalShrink = useCallback(
+    (taskId: string, stepId: string, reason: StuckReason = 'too_big') => {
+      touchActivity();
+      const targetTask = stateRef.current.tasks.find((t) => t.id === taskId);
+      const targetStep = targetTask?.microSteps.find((s) => s.id === stepId);
+      if (!targetTask || !targetStep) return;
+
+      const localSteps = buildOfflineShrinkSteps(targetStep.label, reason).map((s) => ({
+        id: makeId('step'),
+        label: s.label,
+        minutes: s.minutes,
+        done: false,
+      }));
+
+      setState((prev) => ({
+        ...prev,
+        tasks: prev.tasks.map((t) => {
+          if (t.id !== taskId) return t;
+          const idx = t.microSteps.findIndex((s) => s.id === stepId);
+          if (idx === -1) return t;
+          const nextSteps = [...t.microSteps];
+          nextSteps.splice(idx, 1, ...localSteps);
+          return {
+            ...t,
+            microSteps: nextSteps,
+            lastTouchedAt: new Date().toISOString(),
+          };
+        }),
+      }));
+      setShrinkError(null);
+      playSoftChime(stateRef.current.nudgeSettings.chimeStyle, 'step');
     },
     [touchActivity]
   );
@@ -1473,6 +1628,7 @@ export default function App() {
     (taskId: string, stepId: string, minutes: number, modeLabel?: string) => {
       handleStartFocus(taskId, stepId, minutes, true);
       if (modeLabel) {
+        setFocus((prev) => ({ ...prev, intention: modeLabel }));
         setActiveNudge({
           id: makeId('sprint'),
           kind: 'info',
@@ -1592,18 +1748,27 @@ export default function App() {
     [touchActivity]
   );
 
-  const handleMoveStepToTop = useCallback(
-    (taskId: string, stepId: string) => {
+  const handleMoveStep = useCallback(
+    (taskId: string, stepId: string, direction: 'up' | 'down' | 'top') => {
       touchActivity();
       setState((prev) => ({
         ...prev,
         tasks: prev.tasks.map((t) => {
           if (t.id !== taskId) return t;
           const idx = t.microSteps.findIndex((s) => s.id === stepId);
-          if (idx <= 0) return t;
+          if (idx === -1) return t;
           const copy = [...t.microSteps];
-          const [picked] = copy.splice(idx, 1);
-          copy.unshift(picked);
+          if (direction === 'top') {
+            if (idx === 0) return t;
+            const [picked] = copy.splice(idx, 1);
+            copy.unshift(picked);
+          } else if (direction === 'up') {
+            if (idx === 0) return t;
+            [copy[idx - 1], copy[idx]] = [copy[idx], copy[idx - 1]];
+          } else {
+            if (idx >= copy.length - 1) return t;
+            [copy[idx + 1], copy[idx]] = [copy[idx], copy[idx + 1]];
+          }
           return {
             ...t,
             microSteps: copy,
@@ -1960,6 +2125,9 @@ export default function App() {
           todayLog: action.logEntryId
             ? prev.profile.todayLog.filter((entry) => entry.id !== action.logEntryId)
             : prev.profile.todayLog,
+          completionHistory: action.historyEventId
+            ? prev.profile.completionHistory.filter((ev) => ev.id !== action.historyEventId)
+            : prev.profile.completionHistory,
         },
         tasks: prev.tasks.map((t) => {
           if (t.id !== targetTaskId) return t;
@@ -2093,6 +2261,15 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
+              {isOffline && (
+                <span
+                  role="status"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-ochre-soft text-ochre border border-ochre/30 whitespace-nowrap"
+                >
+                  <WifiOff className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Offline</span>
+                </span>
+              )}
               <button
                 type="button"
                 onClick={cycleColorTheme}
@@ -2155,12 +2332,13 @@ export default function App() {
               onToggleStep={handleToggleStep}
               onShrinkStep={handleShrinkStep}
               onStuckRescue={handleStuckRescue}
+              onApplyLocalShrink={handleApplyLocalShrink}
               onQuickSprint={handleQuickSprint}
               onAddStep={handleAddStep}
               onUpdateTask={handleUpdateTask}
               onUpdateStep={handleUpdateStep}
               onDeleteStep={handleDeleteStep}
-              onMoveStepToTop={handleMoveStepToTop}
+              onMoveStep={handleMoveStep}
               onStartFocus={(tId, sId) => handleStartFocus(tId, sId, undefined, true)}
               onChangeCategory={handleChangeCategory}
               onSwapIntoDaily={handleSwapIntoDaily}
@@ -2186,12 +2364,13 @@ export default function App() {
               onToggleStep={handleToggleStep}
               onShrinkStep={handleShrinkStep}
               onStuckRescue={handleStuckRescue}
+              onApplyLocalShrink={handleApplyLocalShrink}
               onQuickSprint={handleQuickSprint}
               onAddStep={handleAddStep}
               onUpdateTask={handleUpdateTask}
               onUpdateStep={handleUpdateStep}
               onDeleteStep={handleDeleteStep}
-              onMoveStepToTop={handleMoveStepToTop}
+              onMoveStep={handleMoveStep}
               onChangeCategory={handleChangeCategory}
               onDeleteTask={handleDeleteTask}
               onStartFocus={(tId, sId) => handleStartFocus(tId, sId, undefined, true)}
@@ -2211,12 +2390,13 @@ export default function App() {
               onToggleStep={handleToggleStep}
               onShrinkStep={handleShrinkStep}
               onStuckRescue={handleStuckRescue}
+              onApplyLocalShrink={handleApplyLocalShrink}
               onQuickSprint={handleQuickSprint}
               onAddStep={handleAddStep}
               onUpdateTask={handleUpdateTask}
               onUpdateStep={handleUpdateStep}
               onDeleteStep={handleDeleteStep}
-              onMoveStepToTop={handleMoveStepToTop}
+              onMoveStep={handleMoveStep}
               onStartFocus={(tId, sId) => handleStartFocus(tId, sId, undefined, true)}
               onChangeCategory={handleChangeCategory}
               onSwapIntoDaily={handleSwapIntoDaily}
@@ -2365,6 +2545,12 @@ export default function App() {
               onDismissCheckIn={() =>
                 setFocus((prev) => ({ ...prev, awaitingCheckIn: false }))
               }
+              onSetIntention={(intention) =>
+                setFocus((prev) => ({ ...prev, intention }))
+              }
+              onSetAfterReward={(afterReward) =>
+                setFocus((prev) => ({ ...prev, afterReward }))
+              }
               onSaveResumeNote={handleSaveResumeNote}
               onToggleZenMode={() =>
                 setFocus((prev) => ({ ...prev, isZenMode: !prev.isZenMode }))
@@ -2388,6 +2574,7 @@ export default function App() {
               onCompleteCurrentStep={handleToggleStep}
               onShrinkStep={handleShrinkStep}
               onStuckRescue={handleStuckRescue}
+              onApplyLocalShrink={handleApplyLocalShrink}
               onQuickSprint={handleQuickSprint}
               onParkDistraction={handleParkDistraction}
               onToggleHalfwayChime={() =>
@@ -2416,6 +2603,7 @@ export default function App() {
               nudgeSettings={state.nudgeSettings}
               fullState={state}
               lastListReminderAt={lastListReminderAt}
+              autoSyncStatus={autoSyncStatus}
               siriSectionOpenSignal={siriSectionOpenSignal}
               onUpdateProfile={handleUpdateProfile}
               onUpdateNudgeSettings={handleUpdateNudgeSettings}
